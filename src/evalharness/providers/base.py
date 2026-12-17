@@ -6,11 +6,15 @@ flag is the only thing the retry loop looks at, so retry policy lives in one
 place instead of being re-decided inside each vendor adapter.
 """
 
-from typing import ClassVar, Protocol
+from typing import ClassVar, Literal, Protocol
 
 from pydantic import Field, JsonValue, PositiveInt
 
 from evalharness.schemas import FiniteNonNegFloat, StrictModel, TokenUsage
+
+SchemaMode = Literal["none", "json", "json_schema"]
+"""How a provider is asked for structured output: not at all, any JSON, or JSON matching a schema.
+Enforced modes raise schema-validity scores, so the mode is recorded with every run."""
 
 
 class GenerationRequest(StrictModel):
