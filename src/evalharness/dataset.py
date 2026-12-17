@@ -51,7 +51,7 @@ class DatasetError(ValueError):
     def _render(self) -> str:
         lines = [f"dataset failed validation with {len(self.issues)} issue(s):"]
         lines += [f"  {issue}" for issue in self.issues[: self.MAX_SHOWN]]
-        if hidden := len(self.issues) - self.MAX_SHOWN:
+        if (hidden := len(self.issues) - self.MAX_SHOWN) > 0:
             lines.append(f"  ... and {hidden} more")
         return "\n".join(lines)
 

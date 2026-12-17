@@ -309,6 +309,23 @@ class TestIssueAggregation:
         assert text.startswith("dataset failed validation with 25 issue(s):")
         assert text.rstrip().endswith("... and 5 more")
 
+    @pytest.mark.parametrize("n_issues", [1, 20])
+    def test_message_lists_every_issue_when_within_limit(
+        self, write_jsonl: JsonlWriter, n_issues: int
+    ) -> None:
+        with pytest.raises(DatasetError) as exc:
+            load_dataset(write_jsonl("g.jsonl", ["oops"] * n_issues))
+
+        text = str(exc.value)
+        assert "more" not in text
+        assert text.count("invalid JSON") == n_issues
+
+    def test_message_truncates_one_past_limit(self, write_jsonl: JsonlWriter) -> None:
+        with pytest.raises(DatasetError) as exc:
+            load_dataset(write_jsonl("g.jsonl", ["oops"] * 21))
+
+        assert str(exc.value).rstrip().endswith("... and 1 more")
+
     def test_error_requires_at_least_one_issue(self) -> None:
         with pytest.raises(ValueError, match="at least one issue"):
             DatasetError([])
