@@ -77,6 +77,8 @@ class EvalCase(StrictModel):
 class TokenUsage(StrictModel):
     input_tokens: NonNegativeInt
     output_tokens: NonNegativeInt
+    source: Literal["provider", "estimated"] = "provider"
+    """``provider``: counts reported by the API. ``estimated``: a local heuristic (mock runs)."""
 
     @property
     def total_tokens(self) -> int:
@@ -91,6 +93,7 @@ class Score(StrictModel):
     value: UnitFloat
     passed: bool | None = None
     reason: str | None = None
+    details: dict[str, JsonValue] = Field(default_factory=dict)
 
 
 class EvalResult(StrictModel):
@@ -107,6 +110,8 @@ class EvalResult(StrictModel):
     cost_usd: FiniteNonNegFloat | None = None
     attempts: PositiveInt = 1
     scores: list[Score] = Field(default_factory=list)
+    evaluator_errors: dict[Slug, NonBlankStr] = Field(default_factory=dict)
+    """Evaluators that failed to produce a score (e.g. judge outage). Not a model failure."""
 
     @model_validator(mode="after")
     def _check_consistency(self) -> Self:
@@ -115,6 +120,8 @@ class EvalResult(StrictModel):
         if self.status != "ok" and not (self.error and self.error.strip()):
             raise ValueError(f"an error message is required when status is '{self.status}'")
         _reject_duplicate_evaluators([s.evaluator for s in self.scores])
+        if both := sorted({s.evaluator for s in self.scores} & self.evaluator_errors.keys()):
+            raise ValueError(f"evaluator(s) {both} have both a score and an error")
         return self
 
 
@@ -148,6 +155,7 @@ class StatusCounts(StrictModel):
 class EvaluatorAggregate(StrictModel):
     evaluator: Slug
     n_scored: NonNegativeInt
+    n_errors: NonNegativeInt = 0
     mean: UnitFloat | None = None
     pass_rate: UnitFloat | None = None
 
@@ -170,6 +178,7 @@ class RunSummary(StrictModel):
     git_sha: GitSha | None = None
     dataset: DatasetRef
     target: TargetConfig
+    judge: TargetConfig | None = None
     counts: StatusCounts
     latency_ms_p50: FiniteNonNegFloat | None = None
     latency_ms_p95: FiniteNonNegFloat | None = None
@@ -191,10 +200,10 @@ class RunSummary(StrictModel):
             )
         _reject_duplicate_evaluators([a.evaluator for a in self.aggregates])
         for agg in self.aggregates:
-            if agg.n_scored > self.dataset.n_cases:
+            if agg.n_scored + agg.n_errors > self.dataset.n_cases:
                 raise ValueError(
-                    f"aggregate '{agg.evaluator}' n_scored ({agg.n_scored}) exceeds "
-                    f"dataset.n_cases ({self.dataset.n_cases})"
+                    f"aggregate '{agg.evaluator}' n_scored ({agg.n_scored}) + n_errors "
+                    f"({agg.n_errors}) exceeds dataset.n_cases ({self.dataset.n_cases})"
                 )
         p50, p95 = self.latency_ms_p50, self.latency_ms_p95
         if p50 is not None and p95 is not None and p50 > p95:
