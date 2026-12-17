@@ -97,7 +97,9 @@ tokens with a heuristic, and estimates are never priced.
 and the criteria, so its prompts are longer than the target's. In every live config
 the judge is also the more expensive model per token. Judge cost can therefore match
 or exceed target cost, which is why reports show target, judge and total separately.
-Measured figures for the Groq config: `[NOT YET RUN - run scripts/run_eval.py]`.
+Measured for the Groq config (run 1, `benchmarks/secondbrain-groq/`): one 20-case
+run cost $0.0104 for the target and $0.0151 for the judge, $0.0254 in total, at list
+prices.
 
 **Latency budget.** Each attempt has its own timeout (`attempt_timeout_s`). Each case
 has a deadline (`case_timeout_s`) covering every attempt and backoff, after which it is
@@ -144,15 +146,20 @@ than wait out the deadline.
 - **Shared blind spots:** the 20 golden cases were written by an LLM and have not been
   reviewed by a person, so they may miss failures that an LLM judge also misses.
 
-**Calibration.** Two kinds are needed and neither is done yet:
+**Calibration.** Two kinds are needed; only the second has been started:
 
 1. *Judge against humans.* Hand-label pass or fail for a sample of criteria, measure
    agreement with the judge, and repeat whenever the judge model or prompt changes.
    Not measured; no script exists yet.
 2. *Gate thresholds against noise.* Run one config twice without changes, diff the
-   runs, and set each tolerance just above the differences seen. The thresholds in
-   `configs/gate.gemini.toml` are provisional policy, not measurements. Noise floor
-   for the Groq config: `[NOT YET RUN - run scripts/run_eval.py]`.
+   runs, and set each tolerance just above the differences seen. Done once for the
+   Groq config (`benchmarks/secondbrain-groq/` against
+   `benchmarks/secondbrain-groq-aa/`): task-constraints pass rate -7.7 pp, judge mean
+   score +0.025, 2 judge verdicts flipped to fail and 2 to pass, total cost +1.2%.
+   `configs/gate.groq.toml` sets its tolerances just above these, and a test checks
+   that it passes this pair. One pair is a single sample of the noise; more pairs
+   would tighten it. The thresholds in `configs/gate.gemini.toml` are still
+   provisional policy: its limit of one judge regression fails this identical pair.
 
 **Nondeterminism.** The same prompt can produce different output on every call:
 sampling, provider-side batching and model updates all contribute. Gemini 4 models

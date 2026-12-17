@@ -10,8 +10,9 @@ import typer.main
 from typer.core import TyperCommand, TyperGroup
 
 from evalharness.cli import app
-from evalharness.diff import mcnemar_exact
+from evalharness.diff import diff_runs, mcnemar_exact
 from evalharness.pairwise import wilson_interval
+from evalharness.runner import load_run
 
 REPO = Path(__file__).resolve().parents[1]
 DOCS = ["README.md", "ARCHITECTURE.md"]
@@ -139,6 +140,45 @@ def test_readme_leads_with_problem_diagram_benchmarks_and_quickstart() -> None:
     how_it_works = text.split("## How it works", 1)[1].split("\n## ", 1)[0]
     assert "```mermaid\nflowchart" in how_it_works
     assert "[ARCHITECTURE.md](ARCHITECTURE.md)" in text
+
+
+def test_architecture_live_figures_come_from_the_committed_groq_runs() -> None:
+    text = (REPO / "ARCHITECTURE.md").read_text(encoding="utf-8")
+    first = load_run(REPO / "benchmarks" / "secondbrain-groq")
+    second = load_run(REPO / "benchmarks" / "secondbrain-groq-aa")
+    summary = first.summary
+    metrics = {m.metric: m for m in diff_runs(first, second).metrics}
+
+    def delta(metric: str) -> float:
+        value = metrics[metric].delta
+        assert value is not None
+        return value
+
+    def count(metric: str) -> int:
+        value = metrics[metric].candidate
+        assert value is not None
+        return int(value)
+
+    assert summary.target_cost_usd is not None
+    assert summary.judge_cost_usd is not None
+    assert summary.total_cost_usd is not None
+    assert (
+        f"one 20-case run cost ${summary.target_cost_usd:.4f} for the target and "
+        f"${summary.judge_cost_usd:.4f} for the judge, ${summary.total_cost_usd:.4f} in total"
+    ) in " ".join(text.split())
+    cost = metrics["total_cost_usd"]
+    assert cost.baseline
+    assert cost.delta is not None
+    for figure in (
+        f"task-constraints pass rate {delta('task-constraints.pass_rate') * 100:+.1f} pp",
+        f"judge mean score {delta('rubric-judge.mean'):+.3f}",
+        (
+            f"{count('rubric-judge.regressed')} judge verdicts flipped to fail and "
+            f"{count('rubric-judge.improved')} to pass"
+        ),
+        f"total cost {cost.delta / cost.baseline * 100:+.1f}%",
+    ):
+        assert figure in " ".join(text.split()), figure
 
 
 def test_architecture_statistics_are_computed_not_typed() -> None:

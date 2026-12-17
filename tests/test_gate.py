@@ -215,7 +215,7 @@ class TestShippedGates:
         failed = {c.metric for c in result.checks if c.status == "fail"}
         assert {"schema-validity.pass_rate", "rubric-judge.mean"} <= failed
 
-    @pytest.mark.parametrize("name", ["gate.mock.toml", "gate.gemini.toml"])
+    @pytest.mark.parametrize("name", ["gate.mock.toml", "gate.gemini.toml", "gate.groq.toml"])
     async def test_shipped_gates_only_name_real_metrics(self, tmp_path: Path, name: str) -> None:
         diff = await self.mock_diff(tmp_path, "reference")
         known = {m.metric for m in diff.metrics}
@@ -224,3 +224,17 @@ class TestShippedGates:
 
         assert rules
         assert {r.metric for r in rules} <= known
+
+
+def test_groq_gate_passes_the_a_a_pair_it_was_calibrated_on() -> None:
+    """Two live runs of one unchanged config: their differences are noise, not regressions."""
+    first = load_run(REPO / "benchmarks" / "secondbrain-groq")
+    second = load_run(REPO / "benchmarks" / "secondbrain-groq-aa")
+    assert first.summary.run_id != second.summary.run_id
+    assert first.summary.git_sha == second.summary.git_sha
+    assert first.summary.target == second.summary.target
+    assert first.summary.judge == second.summary.judge
+
+    result = evaluate_gate(diff_runs(first, second), load_gate(REPO / "configs" / "gate.groq.toml"))
+
+    assert result.passed, [c for c in result.checks if c.status == "fail"]

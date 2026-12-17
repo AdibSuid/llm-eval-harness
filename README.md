@@ -163,9 +163,14 @@ note = "SecondBrain parses these outputs directly"
 ```
 
 - `configs/gate.mock.toml` has zero tolerances, since mock runs are deterministic.
+- `configs/gate.groq.toml` is calibrated: the Groq config was run twice without
+  changes, and each tolerance sits just above the differences between those two runs
+  (both are committed under `benchmarks/`). With nothing changed, 2 judge verdicts
+  flipped each way, so the gate allows 2 judge regressions. Compare a new run with
+  the recorded one:
+  `uv run evalh diff benchmarks/secondbrain-groq runs/<run_id> --gate configs/gate.groq.toml`.
 - `configs/gate.gemini.toml` holds **provisional** thresholds chosen before any live
-  run. Calibrate them first: run the same config twice, diff the two runs to measure
-  run-to-run noise, then set each tolerance just above it.
+  run. Calibrate them the same way before trusting them.
 - A changed judge model or prompt makes judge scores incomparable, so `evalh diff`
   refuses it unless you pass `--allow-judge-change`.
 - After an intended change to the dataset, judge prompt or mock pipeline, regenerate
@@ -180,7 +185,7 @@ datasets/secondbrain/ golden cases, one JSONL file per task
 prompts/secondbrain/  versioned prompt templates
 configs/              run configs (mock, Groq, Mistral, Gemini) and gate rules
 baselines/            committed mock run that CI gates against
-benchmarks/           recorded live runs behind the README table (once recorded)
+benchmarks/           recorded live runs: the README table's run and its A/A repeat
 scripts/              run_eval, update_benchmarks, update_baseline
 tests/                offline test suite (network access is blocked)
 Dockerfile            CLI image, base images pinned by digest
