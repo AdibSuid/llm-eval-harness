@@ -316,6 +316,7 @@ async def run_from_config(
     registry: TaskRegistry | None = None,
     prices: PriceTable | None = None,
     http_client: httpx.AsyncClient | None = None,
+    out_dir: Path | None = None,
 ) -> RunArtifacts:
     """Load everything a config names, run it, and write ``<out_dir>/<run_id>/``."""
     registry = registry or default_registry()
@@ -382,7 +383,7 @@ async def run_from_config(
         git_sha=git_sha,
         evaluator_names=[e.name for e in evaluators],
     )
-    run_dir = write_run(loaded.out_dir, results, summary, config.model_dump(mode="json"))
+    run_dir = write_run(out_dir or loaded.out_dir, results, summary, config.model_dump(mode="json"))
     return RunArtifacts(run_dir, results, summary)
 
 

@@ -1,16 +1,36 @@
 """`evalh` command-line interface.
 
-Exit codes: 0 success, 1 validation failure, 2 usage error (bad flags or path).
-Results go to stdout; diagnostics go to stderr, so `--json` output can be piped.
+Exit codes: 0 success, 1 validation failure, 2 usage error (bad flags, path, config,
+missing API key). Results go to stdout; diagnostics go to stderr, so `--json` output
+can be piped. API keys come from the environment or a local .env file; real
+environment variables win over the file.
 """
 
+import asyncio
+import json
+import os
+import re
+import subprocess
+from enum import StrEnum
 from pathlib import Path
-from typing import Annotated
+from typing import Annotated, NoReturn
 
 import typer
+from dotenv import dotenv_values
 
 from evalharness import __version__
+from evalharness.config import ConfigError, LoadedConfig, build_judge, load_config
 from evalharness.dataset import Dataset, DatasetError, compute_stats, load_dataset
+from evalharness.pairwise import (
+    PairwiseError,
+    PairwiseReport,
+    compare_runs,
+    mock_pairwise_responder,
+)
+from evalharness.prompts import PromptError
+from evalharness.runner import LoadedRun, load_run, run_from_config
+from evalharness.schemas import RunSummary
+from evalharness.tasks import default_registry
 
 app = typer.Typer(
     name="evalh",
@@ -90,3 +110,234 @@ def stats(
             f"  {key}: {n}" for key, n in sorted(counts.items(), key=lambda kv: (-kv[1], kv[0]))
         ]
     typer.echo("\n".join(lines))
+
+
+# --- run and pairwise ----------------------------------------------------------------
+
+SELF_TEST_NOTE = (
+    "NOTE: mock provider -- this is a pipeline self-test, not a benchmark. "
+    "Do not report these numbers as model results."
+)
+
+
+class MockMode(StrEnum):
+    reference = "reference"
+    degraded = "degraded"
+
+
+ConfigPath = Annotated[
+    Path,
+    typer.Option("--config", "-c", exists=True, dir_okay=False, help="Run config (TOML)."),
+]
+EnvFile = Annotated[
+    Path,
+    typer.Option("--env-file", help="Optional .env file with API keys; real env vars win."),
+]
+JsonFlag = Annotated[bool, typer.Option("--json", help="Emit machine-readable JSON.")]
+
+
+def _usage_error(message: str) -> NoReturn:
+    typer.echo(f"error: {message}", err=True)
+    raise typer.Exit(code=2)
+
+
+def environment(env_file: Path) -> dict[str, str]:
+    env = {}
+    if env_file.is_file():
+        env = {k: v for k, v in dotenv_values(env_file).items() if v is not None}
+    env.update(os.environ)
+    return env
+
+
+def git_sha() -> str | None:
+    """HEAD of the current git checkout, if there is one: recorded for reproducibility."""
+    try:
+        proc = subprocess.run(
+            ["git", "rev-parse", "HEAD"], capture_output=True, text=True, timeout=5, check=True
+        )
+    except (OSError, subprocess.SubprocessError):
+        return None
+    sha = proc.stdout.strip()
+    return sha if re.fullmatch(r"[0-9a-f]{7,40}", sha) else None
+
+
+def _config_or_exit(path: Path) -> LoadedConfig:
+    try:
+        return load_config(path)
+    except ConfigError as exc:
+        _usage_error(str(exc))
+
+
+def _render_summary(summary: RunSummary, run_dir: Path) -> str:
+    target, ds, counts = summary.target, summary.dataset, summary.counts
+    lines = [
+        f"run {summary.run_id} -> {run_dir}",
+        f"dataset   {ds.name} ({ds.n_cases} cases, sha256 {ds.sha256[:12]})",
+        (
+            f"target    {target.provider}/{target.model}  prompts {target.prompt_version}  "
+            f"schema_mode {target.params.get('schema_mode', 'n/a')}"
+        ),
+    ]
+    if summary.judge is not None:
+        lines.append(
+            f"judge     {summary.judge.provider}/{summary.judge.model}  "
+            f"prompt {summary.judge.prompt_version}"
+        )
+    lines.append(f"status    ok {counts.ok} · error {counts.error} · timeout {counts.timeout}")
+    if summary.latency_ms_p50 is not None and summary.latency_ms_p95 is not None:
+        lines.append(
+            f"latency   p50 {summary.latency_ms_p50:.1f} ms · p95 {summary.latency_ms_p95:.1f} ms"
+        )
+    if summary.total_usage is not None:
+        usage = summary.total_usage
+        lines.append(
+            f"tokens    {usage.input_tokens:,} in / {usage.output_tokens:,} out ({usage.source})"
+        )
+    cost = summary.total_cost_usd
+    lines.append(
+        "cost      "
+        + (
+            "n/a (needs provider-reported usage for a priced model)"
+            if cost is None
+            else f"${cost:.4f}"
+        )
+    )
+    lines.append(f"{'evaluator':<18}{'scored':>7}{'errors':>8}{'mean':>8}{'pass':>9}")
+    for agg in summary.aggregates:
+        mean = "-" if agg.mean is None else f"{agg.mean:.3f}"
+        rate = "-" if agg.pass_rate is None else f"{agg.pass_rate:.1%}"
+        lines.append(f"{agg.evaluator:<18}{agg.n_scored:>7}{agg.n_errors:>8}{mean:>8}{rate:>9}")
+    if target.provider == "mock":
+        lines.append(SELF_TEST_NOTE)
+    return "\n".join(lines)
+
+
+@app.command("run")
+def run(
+    config: ConfigPath,
+    mock_mode: Annotated[
+        MockMode | None,
+        typer.Option("--mock-mode", help="Override the mock target's mode (mock configs only)."),
+    ] = None,
+    out: Annotated[
+        Path | None,
+        typer.Option("--out", file_okay=False, help="Directory for run artifacts."),
+    ] = None,
+    env_file: EnvFile = Path(".env"),
+    as_json: JsonFlag = False,
+) -> None:
+    """Run a dataset against the configured target, score it and save the run."""
+    loaded = _config_or_exit(config)
+    if mock_mode is not None:
+        try:
+            loaded = loaded.with_target_overrides(mock_mode=mock_mode.value)
+        except ConfigError as exc:
+            _usage_error(str(exc))
+    try:
+        artifacts = asyncio.run(
+            run_from_config(loaded, env=environment(env_file), git_sha=git_sha(), out_dir=out)
+        )
+    except DatasetError as exc:
+        for issue in exc.issues:
+            typer.echo(str(issue), err=True)
+        typer.echo(f"FAIL: {len(exc.issues)} dataset issue(s)", err=True)
+        raise typer.Exit(code=1) from None
+    except (ConfigError, PromptError) as exc:
+        _usage_error(str(exc))
+    if as_json:
+        typer.echo(artifacts.summary.model_dump_json(indent=2))
+    else:
+        typer.echo(_render_summary(artifacts.summary, artifacts.run_dir))
+
+
+def _run_or_exit(run_dir: Path) -> LoadedRun:
+    try:
+        return load_run(run_dir)
+    except (OSError, ValueError) as exc:  # ValidationError is a ValueError
+        _usage_error(f"cannot read run {run_dir}: {exc}")
+
+
+def _render_pairwise(report: PairwiseReport, path: Path) -> str:
+    s = report.summary
+    judged = f"judged {s.n_judged} · consistent across orders {s.n_consistent}" + (
+        "" if s.consistency_rate is None else f" ({s.consistency_rate:.1%})"
+    )
+    if s.b_win_rate is None or s.b_win_rate_ci95 is None:
+        rate = "B win rate n/a (no decisive cases)"
+    else:
+        low, high = s.b_win_rate_ci95
+        rate = (
+            f"B win rate {s.b_win_rate:.1%} (95% CI {low:.1%}-{high:.1%}) "
+            f"over {s.wins_a + s.wins_b} decisive cases"
+        )
+    lines = [
+        (
+            f"pairwise A={s.run_a} vs B={s.run_b} ({s.n_cases} cases, "
+            f"judge {s.judge.provider}/{s.judge.model})"
+        ),
+        f"A wins {s.wins_a} · B wins {s.wins_b} · ties {s.ties} · errors {s.n_errors}",
+        judged,
+        rate,
+        f"report: {path}",
+    ]
+    if s.judge.provider == "mock":
+        lines.append(SELF_TEST_NOTE)
+    return "\n".join(lines)
+
+
+@app.command("pairwise")
+def pairwise(
+    run_a: Annotated[Path, typer.Argument(file_okay=False, help="Run directory A (baseline).")],
+    run_b: Annotated[Path, typer.Argument(file_okay=False, help="Run directory B (candidate).")],
+    config: ConfigPath,
+    out: Annotated[
+        Path | None, typer.Option("--out", dir_okay=False, help="Where to write the report.")
+    ] = None,
+    env_file: EnvFile = Path(".env"),
+    as_json: JsonFlag = False,
+) -> None:
+    """Compare two runs case by case with the config's judge, in both orders."""
+    loaded = _config_or_exit(config)
+    judge_spec = loaded.config.judge
+    if judge_spec is None:
+        _usage_error(f"{config}: pairwise needs a [judge] section")
+    a, b = _run_or_exit(run_a), _run_or_exit(run_b)
+    dataset = _load_or_exit(loaded.dataset_path)
+    if a.summary.dataset.sha256 == b.summary.dataset.sha256 != dataset.sha256:
+        _usage_error(
+            f"the runs were evaluated on dataset {a.summary.dataset.sha256[:12]}, which does not "
+            f"match the dataset at {loaded.dataset_path} ({dataset.sha256[:12]})"
+        )
+
+    async def compare() -> PairwiseReport:
+        judge = build_judge(
+            judge_spec, env=environment(env_file), mock_responder=mock_pairwise_responder()
+        )
+        try:
+            return await compare_runs(
+                a,
+                b,
+                cases=dataset.cases,
+                registry=default_registry(),
+                judge=judge,
+                retry=judge_spec.retry.policy(),
+                concurrency=loaded.config.run.concurrency,
+                judge_params=judge_spec.params(),
+            )
+        finally:
+            await judge.aclose()
+
+    try:
+        report = asyncio.run(compare())
+    except (ConfigError, PairwiseError) as exc:
+        _usage_error(str(exc))
+    path = out or loaded.out_dir / f"pairwise-{a.summary.run_id}-vs-{b.summary.run_id}.json"
+    payload = {
+        "summary": report.summary.model_dump(mode="json"),
+        "cases": [c.model_dump(mode="json") for c in report.cases],
+    }
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_name(f".{path.name}.tmp")
+    tmp.write_text(json.dumps(payload, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+    tmp.replace(path)
+    typer.echo(json.dumps(payload, indent=2) if as_json else _render_pairwise(report, path))

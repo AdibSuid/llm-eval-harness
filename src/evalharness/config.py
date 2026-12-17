@@ -28,7 +28,12 @@ from evalharness.dataset import Dataset
 from evalharness.evaluators.judge import mock_rubric_responder
 from evalharness.providers.base import Provider, SchemaMode
 from evalharness.providers.gemini import GeminiProvider
-from evalharness.providers.mock import DegradedResponder, MockProvider, reference_responder
+from evalharness.providers.mock import (
+    DegradedResponder,
+    MockProvider,
+    Responder,
+    reference_responder,
+)
 from evalharness.providers.openai_compat import OpenAICompatProvider
 from evalharness.providers.retry import RetryPolicy
 from evalharness.schemas import (
@@ -246,9 +251,12 @@ def build_judge(
     *,
     env: Mapping[str, str],
     http_client: httpx.AsyncClient | None = None,
+    mock_responder: Responder | None = None,
 ) -> Provider:
+    """A judge provider. A mock judge must answer in its role's verdict format, so callers
+    other than the rubric judge pass their own ``mock_responder``."""
     if spec.provider == "mock":
-        return MockProvider(mock_rubric_responder(), model=spec.model)
+        return MockProvider(mock_responder or mock_rubric_responder(), model=spec.model)
     return _build_http_provider(spec, env, http_client)
 
 

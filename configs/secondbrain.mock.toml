@@ -1,0 +1,29 @@
+# Offline pipeline self-test. No API key, no network, no cost.
+#
+# The mock target answers with each case's reference output ("reference"), or with
+# deterministic corruptions of it (--mock-mode degraded). The mock judge passes an
+# output only if it equals the reference. Numbers from this config test the harness;
+# they are never benchmarks of any model.
+
+[run]
+name = "secondbrain-mock"
+dataset = "../datasets/secondbrain"
+prompts = "../prompts/secondbrain/v1"
+out_dir = "../runs"
+concurrency = 8
+case_timeout_s = 60
+
+[target]
+provider = "mock"
+model = "mock-target"
+mock_mode = "reference"
+
+[judge]
+provider = "mock"
+model = "mock-judge"
+
+[evaluators]
+# Present so the smoke run exercises them. Mock latency is near zero and mock token
+# counts are estimates, which are never priced, so cost-budget scores nothing here.
+latency_slo_ms = 30000
+cost_budget_usd = 0.01
