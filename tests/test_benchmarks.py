@@ -27,6 +27,7 @@ from evalharness.schemas import DatasetRef, EvalResult, Score, TargetConfig, Tok
 REPO = Path(__file__).resolve().parents[1]
 GEMINI_PATH = REPO / "configs" / "secondbrain.gemini.toml"
 MISTRAL_PATH = REPO / "configs" / "secondbrain.mistral.toml"
+GROQ_PATH = REPO / "configs" / "secondbrain.groq.toml"
 GEMINI = load_config(GEMINI_PATH).config
 LINK = "benchmarks/secondbrain-gemini"
 SHA = "c" * 64
@@ -396,14 +397,16 @@ class TestScript:
         """No benchmark number reaches the README unless the script rendered it."""
         assert load_script().main(None, check=True) == 0
 
-    def test_repo_readme_reports_the_mistral_config_for_now(self) -> None:
+    def test_repo_readme_reports_the_groq_config_by_default(self) -> None:
         block = read_block((REPO / "README.md").read_text())
 
-        assert "`mistral-small-2603` target, `mistral-large-4-0` judge" in block
+        assert load_script().DEFAULT_CONFIG == GROQ_PATH
+        assert "`openai/gpt-oss-20b` target, `openai/gpt-oss-120b` judge" in block
 
     def test_evidence_directory_is_named_after_the_config(self) -> None:
         script = load_script()
 
+        assert script.evidence_dir_for(GROQ_PATH) == REPO / "benchmarks" / "secondbrain-groq"
         assert script.evidence_dir_for(MISTRAL_PATH) == REPO / "benchmarks" / "secondbrain-mistral"
         assert script.evidence_dir_for(GEMINI_PATH) == REPO / "benchmarks" / "secondbrain-gemini"
 

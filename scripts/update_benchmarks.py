@@ -4,7 +4,7 @@
     uv run python scripts/update_benchmarks.py                 # re-render from evidence
     uv run python scripts/update_benchmarks.py --check         # exit 1 if README is stale
 
-The table reports one live config, Mistral by default (--config picks another).
+The table reports one live config, Groq by default (--config picks another).
 Recording copies the run into benchmarks/<config's run name>/ so every number can be
 audited; commit that directory together with README.md. Mock runs, and runs made with
 other models than the config's, are refused. To go back to NOT YET RUN (for example
@@ -30,7 +30,7 @@ from evalharness.runner import load_run
 
 REPO = Path(__file__).resolve().parents[1]
 README = REPO / "README.md"
-DEFAULT_CONFIG = REPO / "configs" / "secondbrain.mistral.toml"
+DEFAULT_CONFIG = REPO / "configs" / "secondbrain.groq.toml"
 
 
 def evidence_dir_for(config: Path) -> Path:

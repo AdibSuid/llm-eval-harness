@@ -94,15 +94,15 @@ Totals are a lower bound, because failed attempts report no usage. Mock runs est
 tokens with a heuristic, and estimates are never priced.
 
 **Where the money goes.** The judge reads the task input, the reference, the candidate
-and the criteria, so its prompts are longer than the target's. In both live configs
+and the criteria, so its prompts are longer than the target's. In every live config
 the judge is also the more expensive model per token. Judge cost can therefore match
 or exceed target cost, which is why reports show target, judge and total separately.
-Measured figures for the Mistral config: `[NOT YET RUN - run scripts/run_eval.py]`.
+Measured figures for the Groq config: `[NOT YET RUN - run scripts/run_eval.py]`.
 
 **Latency budget.** Each attempt has its own timeout (`attempt_timeout_s`). Each case
 has a deadline (`case_timeout_s`) covering every attempt and backoff, after which it is
 recorded as a timeout instead of stalling the run. Wall-clock time falls as
-`concurrency` rises, until the provider rate-limits. The Mistral config runs one case
+`concurrency` rises, until the provider rate-limits. The Groq config runs one case
 at a time for that reason. When a rate limit asks for a wait longer than
 `max_delay_s`, as a quota limit can, the harness gives up on that call at once rather
 than wait out the deadline.
@@ -134,8 +134,8 @@ than wait out the deadline.
 
 - **Position bias** (preferring the first or second answer): pairwise judging asks
   in both orders and reports how often the two orders agree.
-- **Self-preference** (a model rating its own family's output higher): both live
-  configs use the same vendor for target and judge. This is not mitigated yet. A
+- **Self-preference** (a model rating its own family's output higher): every live
+  config uses the same vendor for target and judge. This is not mitigated yet. A
   cross-vendor judge and a human agreement check are the fixes.
 - **Verbosity and style:** criteria are concrete requirements judged pass or fail,
   with reasoning written before the verdict.
@@ -152,11 +152,11 @@ than wait out the deadline.
 2. *Gate thresholds against noise.* Run one config twice without changes, diff the
    runs, and set each tolerance just above the differences seen. The thresholds in
    `configs/gate.gemini.toml` are provisional policy, not measurements. Noise floor
-   for the Mistral config: `[NOT YET RUN - run scripts/run_eval.py]`.
+   for the Groq config: `[NOT YET RUN - run scripts/run_eval.py]`.
 
 **Nondeterminism.** The same prompt can produce different output on every call:
 sampling, provider-side batching and model updates all contribute. Gemini 4 models
-ignore temperature. The Mistral judge runs at temperature 0, which reduces variance
+ignore temperature. The Groq judge runs at temperature 0, which reduces variance
 but does not guarantee identical output. The harness makes the rest reproducible:
 pinned model IDs, hashed prompts and dataset, and every setting in `config.json`.
 
