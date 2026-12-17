@@ -275,14 +275,14 @@ class TestPairwise:
         assert summary["judge_cost_usd"] == pytest.approx(n_calls * 3.00)  # neon: $3.00 / 1M input
         assert "judge cost $" in result.stdout
 
-    def test_pairwise_sends_the_configured_judge_temperature(
+    def test_pairwise_sends_the_configured_judge_sampling(
         self, tmp_path: Path, no_env_file: list[str], monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        temperatures: list[float | None] = []
+        sent: list[tuple[float | None, int | None, int | None]] = []
 
         class RecordingJudge(MockProvider):
             async def generate(self, request: GenerationRequest) -> GenerationResponse:
-                temperatures.append(request.temperature)
+                sent.append((request.temperature, request.max_output_tokens, request.seed))
                 return await super().generate(request)
 
         def fake_build_judge(*_args: object, **_kwargs: object) -> MockProvider:
@@ -290,7 +290,11 @@ class TestPairwise:
 
         config = tmp_path / "judge-at-zero.toml"
         text = MOCK.read_text().replace('"../', f'"{REPO}/')
-        config.write_text(text.replace("[judge]\n", "[judge]\ntemperature = 0.0\n", 1))
+        config.write_text(
+            text.replace(
+                "[judge]\n", "[judge]\ntemperature = 0.0\nmax_output_tokens = 512\nseed = 7\n", 1
+            )
+        )
         ref, deg = self.make_runs(tmp_path, no_env_file)
         monkeypatch.setattr(cli, "build_judge", fake_build_judge)
 
@@ -309,10 +313,11 @@ class TestPairwise:
         )
 
         assert result.exit_code == 0, result.output
-        assert temperatures
-        assert set(temperatures) == {0.0}
+        assert sent
+        assert set(sent) == {(0.0, 512, 7)}
         summary = json.loads((tmp_path / "r.json").read_text())["summary"]
-        assert summary["judge"]["params"]["temperature"] == 0.0
+        params = summary["judge"]["params"]
+        assert (params["temperature"], params["max_output_tokens"], params["seed"]) == (0.0, 512, 7)
 
     def test_json_output_and_default_report_path(
         self, tmp_path: Path, no_env_file: list[str]

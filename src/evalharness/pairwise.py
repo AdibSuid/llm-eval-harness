@@ -30,7 +30,7 @@ from evalharness.prompts import PromptTemplate, criteria_block, json_block, read
 from evalharness.providers.base import GenerationRequest, Provider
 from evalharness.providers.mock import Responder
 from evalharness.providers.retry import ProviderCallError, RetryPolicy, Sleep, call_with_retries
-from evalharness.runner import LoadedRun
+from evalharness.runner import LoadedRun, SamplingParams
 from evalharness.schemas import (
     DatasetRef,
     EvalCase,
@@ -148,7 +148,7 @@ async def compare_runs(
     concurrency: int = 4,
     prompt: PromptTemplate | None = None,
     judge_params: Mapping[str, JsonValue] | None = None,
-    judge_temperature: float | None = None,
+    judge_sampling: SamplingParams | None = None,
     prices: PriceTable | None = None,
     sleep: Sleep = asyncio.sleep,
     rng: random.Random | None = None,
@@ -163,6 +163,8 @@ async def compare_runs(
     template = prompt or PromptTemplate.packaged(PAIRWISE_PROMPT)
     policy = retry or RetryPolicy()
     semaphore = asyncio.Semaphore(concurrency)
+
+    sampling = judge_sampling or SamplingParams()
 
     async def ask(case: EvalCase, first: object, second: object) -> tuple[Winner, Call]:
         system, user = template.render(
@@ -181,7 +183,9 @@ async def compare_runs(
             system=system,
             user=user,
             response_schema=VERDICT_SCHEMA,
-            temperature=judge_temperature,
+            temperature=sampling.temperature,
+            max_output_tokens=sampling.max_output_tokens,
+            seed=sampling.seed,
             metadata={"case_id": case.id, "role": "pairwise-judge"},
         )
         try:

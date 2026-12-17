@@ -32,7 +32,7 @@ from evalharness.pairwise import (
 from evalharness.pricing import PriceTable
 from evalharness.prompts import PromptError
 from evalharness.report import render_markdown, report_json
-from evalharness.runner import LoadedRun, load_run, run_from_config
+from evalharness.runner import LoadedRun, SamplingParams, load_run, run_from_config
 from evalharness.schemas import RunSummary, TokenUsage
 from evalharness.tasks import default_registry
 
@@ -341,7 +341,11 @@ def pairwise(
                 retry=judge_spec.retry.policy(),
                 concurrency=loaded.config.run.concurrency,
                 judge_params=judge_spec.params(),
-                judge_temperature=judge_spec.temperature,
+                judge_sampling=SamplingParams(
+                    temperature=judge_spec.temperature,
+                    max_output_tokens=judge_spec.max_output_tokens,
+                    seed=judge_spec.seed,
+                ),
                 prices=PriceTable.default(),
             )
         finally:

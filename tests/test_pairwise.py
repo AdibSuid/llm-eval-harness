@@ -24,7 +24,14 @@ from evalharness.providers.base import (
 )
 from evalharness.providers.mock import MockProvider, ScriptedResponder
 from evalharness.providers.retry import RetryPolicy
-from evalharness.runner import LoadedRun, load_run, run_from_config, summarize, write_run
+from evalharness.runner import (
+    LoadedRun,
+    SamplingParams,
+    load_run,
+    run_from_config,
+    summarize,
+    write_run,
+)
 from evalharness.schemas import EvalCase, EvalResult, TargetConfig, TokenUsage
 from evalharness.tasks import default_registry
 
@@ -364,19 +371,25 @@ class TestRunFiles:
 
 
 class RecordingJudge(MockProvider):
-    """A mock judge that remembers the temperature each request asked for."""
+    """A mock judge that remembers the sampling settings each request asked for."""
 
-    temperatures: list[float | None]
+    sampling: list[SamplingParams]
 
     async def generate(self, request: GenerationRequest) -> GenerationResponse:
-        self.temperatures.append(request.temperature)
+        self.sampling.append(
+            SamplingParams(request.temperature, request.max_output_tokens, request.seed)
+        )
         return await super().generate(request)
 
 
-@pytest.mark.parametrize("temperature", [None, 0.0])
-async def test_judge_temperature_is_sent_on_every_call(temperature: float | None) -> None:
+@pytest.mark.parametrize(
+    "sampling",
+    [SamplingParams(), SamplingParams(temperature=0.0, max_output_tokens=512, seed=7)],
+    ids=["provider-defaults", "configured"],
+)
+async def test_judge_sampling_settings_are_sent_on_every_call(sampling: SamplingParams) -> None:
     judge = RecordingJudge(mock_pairwise_responder(), model="judge-m")
-    judge.temperatures = []
+    judge.sampling = []
 
     await compare_runs(
         loaded_run("run-a", [ok(CASE, worse(CASE))]),
@@ -385,7 +398,7 @@ async def test_judge_temperature_is_sent_on_every_call(temperature: float | None
         registry=REGISTRY,
         judge=judge,
         retry=FAST,
-        judge_temperature=temperature,
+        judge_sampling=sampling,
     )
 
-    assert judge.temperatures == [temperature, temperature]  # both orders
+    assert judge.sampling == [sampling, sampling]  # both orders
