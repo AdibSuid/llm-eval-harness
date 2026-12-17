@@ -10,9 +10,11 @@ import typer.main
 from typer.core import TyperCommand, TyperGroup
 
 from evalharness.cli import app
+from evalharness.diff import mcnemar_exact
+from evalharness.pairwise import wilson_interval
 
 REPO = Path(__file__).resolve().parents[1]
-DOCS = ["README.md"]
+DOCS = ["README.md", "ARCHITECTURE.md"]
 PATH_ROOTS = (
     "src/",
     "configs/",
@@ -121,6 +123,21 @@ def doc_problems(text: str) -> list[str]:
 @pytest.mark.parametrize("doc", DOCS)
 def test_doc_references_and_commands_are_real(doc: str) -> None:
     assert doc_problems((REPO / doc).read_text(encoding="utf-8")) == []
+
+
+def test_architecture_statistics_are_computed_not_typed() -> None:
+    """The worked examples in ARCHITECTURE.md must match the functions the harness uses."""
+    text = (REPO / "ARCHITECTURE.md").read_text(encoding="utf-8")
+    for passes in (20, 19):
+        interval = wilson_interval(passes, 20)
+        assert interval is not None
+        low, high = interval
+        assert f"{passes} of 20 passing: {low:.1%} to {high:.1%}" in text
+    for regressed, improved in ((5, 0), (4, 1)):
+        p_value = mcnemar_exact(regressed, improved)
+        assert p_value is not None
+        improvements = "improvement" if improved == 1 else "improvements"
+        assert f"{regressed} regressions and {improved} {improvements}: p = {p_value:.4f}" in text
 
 
 class TestTheCheckerItself:
