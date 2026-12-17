@@ -56,9 +56,69 @@ jobs:
         run: uv run pytest --cov
       - name: Validate golden dataset
         run: uv run evalh dataset validate datasets/secondbrain
-      - name: Mock pipeline smoke run (offline self-test, not a benchmark)
+
+  regression-gate:
+    name: Regression gate (offline mock self-test)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          enable-cache: true
+      - name: Install locked dependencies
+        run: uv sync --locked
+      - name: Mock runs (reference and deliberately degraded)
         run: |
           uv run evalh run --config configs/secondbrain.mock.toml --out "$RUNNER_TEMP/runs/reference"
           uv run evalh run --config configs/secondbrain.mock.toml --mock-mode degraded --out "$RUNNER_TEMP/runs/degraded"
-          uv run evalh pairwise "$RUNNER_TEMP"/runs/reference/* "$RUNNER_TEMP"/runs/degraded/* \
-            --config configs/secondbrain.mock.toml --out "$RUNNER_TEMP/pairwise.json"
+      - name: Gate must PASS (unchanged pipeline vs committed baseline)
+        run: |
+          uv run evalh diff baselines/secondbrain-mock "$RUNNER_TEMP/runs"/reference/* \
+            --gate configs/gate.mock.toml \
+            --md-out "$RUNNER_TEMP/reports/gate-reference.md" --json-out "$RUNNER_TEMP/reports/gate-reference.json" > /dev/null
+      - name: Gate must FAIL with exit 1 (degraded pipeline vs committed baseline)
+        run: |
+          set +e
+          uv run evalh diff baselines/secondbrain-mock "$RUNNER_TEMP/runs"/degraded/* \
+            --gate configs/gate.mock.toml \
+            --md-out "$RUNNER_TEMP/reports/gate-degraded.md" --json-out "$RUNNER_TEMP/reports/gate-degraded.json" > /dev/null
+          status=$?
+          set -e
+          if [ "$status" -ne 1 ]; then
+            echo "::error::expected the gate to reject the degraded run with exit 1, got $status"
+            exit 1
+          fi
+      - name: Pairwise comparison (reference vs degraded)
+        run: |
+          uv run evalh pairwise "$RUNNER_TEMP/runs"/reference/* "$RUNNER_TEMP/runs"/degraded/* \
+            --config configs/secondbrain.mock.toml --out "$RUNNER_TEMP/reports/pairwise.json"
+      - name: Gate reports to the job summary
+        if: always()
+        run: |
+          section() {  # title, report file, extra <details> attribute
+            [ -f "$2" ] || return 0
+            printf '<details%s><summary>%s</summary>\n\n' "$3" "$1"
+            cat "$2"
+            printf '\n</details>\n\n'
+          }
+          {
+            echo "> Offline mock runs: a pipeline self-test of the gate, not a model benchmark."
+            echo
+            section "Unchanged pipeline vs committed baseline (expected PASS)" \
+              "$RUNNER_TEMP/reports/gate-reference.md" " open"
+            section "Deliberately degraded pipeline vs committed baseline (expected FAIL, exit 1)" \
+              "$RUNNER_TEMP/reports/gate-degraded.md" ""
+          } >> "$GITHUB_STEP_SUMMARY"
+      - name: Upload runs and reports
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: mock-regression-gate
+          path: |
+            ${{ runner.temp }}/runs
+            ${{ runner.temp }}/reports
+          if-no-files-found: error
+          retention-days: 14

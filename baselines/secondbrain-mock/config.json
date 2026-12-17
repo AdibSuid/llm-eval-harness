@@ -1,0 +1,57 @@
+{
+  "run": {
+    "name": "secondbrain-mock",
+    "dataset": "../datasets/secondbrain",
+    "prompts": "../prompts/secondbrain/v1",
+    "out_dir": "../runs",
+    "concurrency": 8,
+    "case_timeout_s": 60.0
+  },
+  "target": {
+    "provider": "mock",
+    "model": "mock-target",
+    "api_key_env": null,
+    "base_url": null,
+    "schema_mode": null,
+    "thinking_level": null,
+    "temperature": null,
+    "max_output_tokens": null,
+    "seed": null,
+    "timeout_s": 120.0,
+    "retry": {
+      "max_attempts": 3,
+      "base_delay_s": 1.0,
+      "max_delay_s": 30.0,
+      "attempt_timeout_s": 60.0
+    },
+    "mock_mode": "reference",
+    "mock_seed": 0
+  },
+  "judge": {
+    "provider": "mock",
+    "model": "mock-judge",
+    "api_key_env": null,
+    "base_url": null,
+    "schema_mode": null,
+    "thinking_level": null,
+    "temperature": null,
+    "max_output_tokens": null,
+    "seed": null,
+    "timeout_s": 120.0,
+    "retry": {
+      "max_attempts": 3,
+      "base_delay_s": 1.0,
+      "max_delay_s": 30.0,
+      "attempt_timeout_s": 60.0
+    },
+    "mock_mode": "reference",
+    "mock_seed": 0
+  },
+  "evaluators": {
+    "schema_validity": true,
+    "task_constraints": true,
+    "rubric_judge": true,
+    "latency_slo_ms": 30000.0,
+    "cost_budget_usd": 0.01
+  }
+}
