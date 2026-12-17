@@ -1,0 +1,175 @@
+"""Docs must not drift from the repo: referenced paths exist, commands and flags are real."""
+
+import re
+import shlex
+from collections.abc import Iterator
+from pathlib import Path
+
+import pytest
+import typer.main
+from typer.core import TyperCommand, TyperGroup
+
+from evalharness.cli import app
+
+REPO = Path(__file__).resolve().parents[1]
+DOCS = ["README.md"]
+PATH_ROOTS = (
+    "src/",
+    "configs/",
+    "scripts/",
+    "datasets/",
+    "baselines/",
+    "prompts/",
+    "tests/",
+    ".github/",
+)
+ROOT_FILES = {
+    "README.md",
+    "ARCHITECTURE.md",
+    "LICENSE",
+    ".env.example",
+    "pyproject.toml",
+    "uv.lock",
+    "Dockerfile",
+    ".dockerignore",
+}
+FENCE = re.compile(r"```[^\n]*\n(.*?)```", re.DOTALL)
+CLI = typer.main.get_command(app)
+
+
+def _subcommand(name: str) -> TyperCommand:
+    assert isinstance(CLI, TyperGroup)
+    command = CLI.commands[name]
+    assert isinstance(command, TyperCommand)
+    return command
+
+
+RUN = _subcommand("run")
+
+
+def _code(text: str) -> Iterator[str]:
+    """Inline code spans, then fenced-block lines with shell continuations joined."""
+    yield from re.findall(r"`([^`\n]+)`", FENCE.sub("", text))
+    for block in FENCE.findall(text):
+        yield from block.replace("\\\n", " ").splitlines()
+
+
+def referenced_paths(text: str) -> set[str]:
+    paths = set()
+    for snippet in _code(text):
+        for raw in snippet.split():
+            token = raw.strip("\"',.;:()[]")
+            if "<" in token or "*" in token or "$" in token:
+                continue  # placeholders and globs
+            if token.startswith(PATH_ROOTS) or token in ROOT_FILES:
+                paths.add(token)
+    for target in re.findall(r"\]\(([^)\s]+)\)", text):
+        if not target.startswith(("http://", "https://", "#", "mailto:")):
+            paths.add(target.split("#")[0])
+    return paths
+
+
+def _options(command: TyperCommand) -> set[str]:
+    return {opt for p in command.params for opt in (*p.opts, *p.secondary_opts)}
+
+
+def _check_command(tokens: list[str]) -> list[str]:
+    """Problems with one `evalh ...` or `scripts/*.py ...` invocation."""
+    flags = [t.split("=")[0] for t in tokens if t.startswith("-")]
+    if tokens[0] == "evalh":
+        names = [t for t in tokens[1:] if not t.startswith("-")]
+        command: object = CLI
+        path = ["evalh"]
+        while isinstance(command, TyperGroup) and names:
+            path.append(names[0])
+            command = command.commands.get(names.pop(0))
+        if not isinstance(command, TyperCommand):
+            return [f"unknown command: {' '.join(path)}"]
+        known = _options(command) | {"--help"}
+        return [f"{' '.join(path)}: unknown flag {f}" for f in flags if f not in known]
+    script = REPO / tokens[0]
+    if not script.exists():
+        return [f"missing script {tokens[0]}"]
+    if tokens[0] == "scripts/run_eval.py":  # forwards its flags to `evalh run`
+        known = _options(RUN)
+    else:
+        source = script.read_text(encoding="utf-8")
+        known = {f for f in flags if f'"{f}"' in source}
+    return [f"{tokens[0]}: unknown flag {f}" for f in flags if f not in known]
+
+
+def command_problems(text: str) -> list[str]:
+    problems = []
+    for snippet in _code(text):
+        line = snippet.split(" #")[0]
+        try:
+            words = shlex.split(line)
+        except ValueError:
+            continue  # prose in a code span, not a command
+        for i, word in enumerate(words):
+            if word == "evalh" or (word.startswith("scripts/") and word.endswith(".py")):
+                problems += _check_command(words[i:])
+                break
+    return problems
+
+
+def doc_problems(text: str) -> list[str]:
+    missing = sorted(p for p in referenced_paths(text) if not (REPO / p).exists())
+    return [f"missing path {p}" for p in missing] + command_problems(text)
+
+
+@pytest.mark.parametrize("doc", DOCS)
+def test_doc_references_and_commands_are_real(doc: str) -> None:
+    assert doc_problems((REPO / doc).read_text(encoding="utf-8")) == []
+
+
+class TestTheCheckerItself:
+    """The checks above are only worth something if they can fail."""
+
+    def test_missing_paths_and_links_are_reported(self) -> None:
+        text = "See `configs/nope.toml` and [the guide](docs/missing.md).\n"
+
+        assert doc_problems(text) == [
+            "missing path configs/nope.toml",
+            "missing path docs/missing.md",
+        ]
+
+    def test_unknown_commands_and_flags_are_reported(self) -> None:
+        text = (
+            "```bash\n"
+            "uv run evalh diff a b --gate g.toml --colour\n"
+            "uv run evalh report a\n"
+            "uv run evalh dataset validate datasets/secondbrain --strict\n"
+            "uv run python scripts/run_eval.py --config c.toml --verbose\n"
+            "uv run python scripts/update_benchmarks.py --check --force\n"
+            "uv run python scripts/nope.py\n"
+            "```\n"
+        )
+
+        assert command_problems(text) == [
+            "evalh diff: unknown flag --colour",
+            "unknown command: evalh report",
+            "evalh dataset validate: unknown flag --strict",
+            "scripts/run_eval.py: unknown flag --verbose",
+            "scripts/update_benchmarks.py: unknown flag --force",
+            "missing script scripts/nope.py",
+        ]
+
+    def test_valid_commands_placeholders_and_links_pass(self) -> None:
+        text = (
+            "Run `evalh diff BASELINE CANDIDATE --gate FILE` on `runs/<run_id>/`.\n"
+            "[License](LICENSE) · [docs](https://example.com) · [top](#top)\n"
+            "```bash\n"
+            "uv run evalh run --config configs/secondbrain.mock.toml \\\n"
+            "  --out runs/ref   # trailing comment\n"
+            "uv run evalh dataset validate datasets/secondbrain\n"
+            "```\n"
+        )
+
+        assert doc_problems(text) == []
+
+    def test_unbalanced_quotes_in_prose_are_ignored(self) -> None:
+        assert command_problems("`it's evalh diff`") == []
+
+    def test_a_bare_group_is_not_a_command(self) -> None:
+        assert command_problems("`evalh dataset`") == ["unknown command: evalh dataset"]
