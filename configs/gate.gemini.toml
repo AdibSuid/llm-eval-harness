@@ -1,0 +1,49 @@
+# Regression gate for live Gemini runs.
+#
+# PROVISIONAL POLICY, NOT MEASUREMENTS. These thresholds were chosen before any live
+# run existed. Calibrate them before trusting the gate:
+#
+#   1. Run the same config at least twice without changing anything (an A/A test):
+#        uv run python scripts/run_eval.py
+#        uv run python scripts/run_eval.py
+#   2. Diff the two runs:
+#        uv run evalh diff runs/<first-run-id> runs/<second-run-id>
+#   3. The differences between identical configs are the noise floor (model
+#      nondeterminism). Set each tolerance just above it, then re-calibrate whenever
+#      the model, prompts or dataset change.
+
+[[rule]]
+metric = "error_rate"
+max = 0.05
+note = "at most 1 failed call in 20 cases"
+
+[[rule]]
+metric = "timeout_rate"
+max = 0.05
+
+[[rule]]
+metric = "schema-validity.pass_rate"
+min = 0.95
+max_drop = 0.05
+note = "SecondBrain parses these outputs directly; invalid JSON is a user-facing failure"
+
+[[rule]]
+metric = "task-constraints.pass_rate"
+max_drop = 0.10
+
+[[rule]]
+metric = "rubric-judge.mean"
+max_drop = 0.05
+
+[[rule]]
+metric = "rubric-judge.regressed"
+max = 1
+note = "one pass-to-fail flip can be judge noise; two or more needs a look"
+
+[[rule]]
+metric = "latency_ms_p95"
+max_increase_pct = 25
+
+[[rule]]
+metric = "total_cost_usd"
+max_increase_pct = 20

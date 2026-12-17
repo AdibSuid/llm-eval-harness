@@ -1,0 +1,33 @@
+# Regression gate for offline mock runs (used in CI).
+#
+# Mock outputs are deterministic, so any quality drop is a real change to the
+# pipeline: tolerances are zero. Latency is not gated because shared CI machines make
+# wall-clock timing noisy, and mock token counts are estimates that are never priced.
+
+[[rule]]
+metric = "error_rate"
+max = 0.0
+
+[[rule]]
+metric = "timeout_rate"
+max = 0.0
+
+[[rule]]
+metric = "schema-validity.pass_rate"
+max_drop = 0.0
+
+[[rule]]
+metric = "schema-validity.regressed"
+max = 0
+
+[[rule]]
+metric = "task-constraints.pass_rate"
+max_drop = 0.0
+
+[[rule]]
+metric = "rubric-judge.mean"
+max_drop = 0.0
+
+[[rule]]
+metric = "rubric-judge.regressed"
+max = 0
