@@ -148,6 +148,7 @@ async def compare_runs(
     concurrency: int = 4,
     prompt: PromptTemplate | None = None,
     judge_params: Mapping[str, JsonValue] | None = None,
+    judge_temperature: float | None = None,
     prices: PriceTable | None = None,
     sleep: Sleep = asyncio.sleep,
     rng: random.Random | None = None,
@@ -180,6 +181,7 @@ async def compare_runs(
             system=system,
             user=user,
             response_schema=VERDICT_SCHEMA,
+            temperature=judge_temperature,
             metadata={"case_id": case.id, "role": "pairwise-judge"},
         )
         try:

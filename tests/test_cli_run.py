@@ -275,6 +275,45 @@ class TestPairwise:
         assert summary["judge_cost_usd"] == pytest.approx(n_calls * 3.00)  # neon: $3.00 / 1M input
         assert "judge cost $" in result.stdout
 
+    def test_pairwise_sends_the_configured_judge_temperature(
+        self, tmp_path: Path, no_env_file: list[str], monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        temperatures: list[float | None] = []
+
+        class RecordingJudge(MockProvider):
+            async def generate(self, request: GenerationRequest) -> GenerationResponse:
+                temperatures.append(request.temperature)
+                return await super().generate(request)
+
+        def fake_build_judge(*_args: object, **_kwargs: object) -> MockProvider:
+            return RecordingJudge(mock_pairwise_responder(), model="mock-judge")
+
+        config = tmp_path / "judge-at-zero.toml"
+        text = MOCK.read_text().replace('"../', f'"{REPO}/')
+        config.write_text(text.replace("[judge]\n", "[judge]\ntemperature = 0.0\n", 1))
+        ref, deg = self.make_runs(tmp_path, no_env_file)
+        monkeypatch.setattr(cli, "build_judge", fake_build_judge)
+
+        result = runner.invoke(
+            app,
+            [
+                "pairwise",
+                str(ref),
+                str(deg),
+                "--config",
+                str(config),
+                "--out",
+                str(tmp_path / "r.json"),
+                *no_env_file,
+            ],
+        )
+
+        assert result.exit_code == 0, result.output
+        assert temperatures
+        assert set(temperatures) == {0.0}
+        summary = json.loads((tmp_path / "r.json").read_text())["summary"]
+        assert summary["judge"]["params"]["temperature"] == 0.0
+
     def test_json_output_and_default_report_path(
         self, tmp_path: Path, no_env_file: list[str]
     ) -> None:

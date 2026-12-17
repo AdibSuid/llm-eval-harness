@@ -341,6 +341,7 @@ def pairwise(
                 retry=judge_spec.retry.policy(),
                 concurrency=loaded.config.run.concurrency,
                 judge_params=judge_spec.params(),
+                judge_temperature=judge_spec.temperature,
                 prices=PriceTable.default(),
             )
         finally:

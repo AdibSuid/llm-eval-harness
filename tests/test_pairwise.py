@@ -361,3 +361,31 @@ class TestRunFiles:
         assert s.wins_a > 0
         assert s.wins_b == 0
         assert s.wins_a + s.ties == s.n_cases == 20
+
+
+class RecordingJudge(MockProvider):
+    """A mock judge that remembers the temperature each request asked for."""
+
+    temperatures: list[float | None]
+
+    async def generate(self, request: GenerationRequest) -> GenerationResponse:
+        self.temperatures.append(request.temperature)
+        return await super().generate(request)
+
+
+@pytest.mark.parametrize("temperature", [None, 0.0])
+async def test_judge_temperature_is_sent_on_every_call(temperature: float | None) -> None:
+    judge = RecordingJudge(mock_pairwise_responder(), model="judge-m")
+    judge.temperatures = []
+
+    await compare_runs(
+        loaded_run("run-a", [ok(CASE, worse(CASE))]),
+        loaded_run("run-b", [ok(CASE, run_id="run-b")]),
+        cases=CASES,
+        registry=REGISTRY,
+        judge=judge,
+        retry=FAST,
+        judge_temperature=temperature,
+    )
+
+    assert judge.temperatures == [temperature, temperature]  # both orders
