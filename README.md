@@ -111,6 +111,15 @@ uv run python scripts/update_benchmarks.py runs/<run_id>
 Gemini config instead, set `GEMINI_API_KEY` and pass
 `--config configs/secondbrain.gemini.toml`.
 
+**In a container** (no local Python needed; the image carries the dataset, prompts,
+configs and mock baseline, never keys):
+
+```bash
+docker build -t evalh .
+docker run --rm evalh dataset validate datasets/secondbrain
+docker run --rm --env-file .env -v "$PWD/runs:/work/runs" evalh run --config configs/secondbrain.mistral.toml
+```
+
 ## Commands
 
 | Command | What it does |
@@ -173,6 +182,7 @@ baselines/            committed mock run that CI gates against
 benchmarks/           recorded live runs behind the README table (once recorded)
 scripts/              run_eval, update_benchmarks, update_baseline
 tests/                offline test suite (network access is blocked)
+Dockerfile            CLI image, base images pinned by digest
 ```
 
 ## Development

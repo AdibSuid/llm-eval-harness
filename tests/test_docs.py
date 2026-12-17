@@ -108,6 +108,12 @@ def command_problems(text: str) -> list[str]:
             words = shlex.split(line)
         except ValueError:
             continue  # prose in a code span, not a command
+        if words[:1] == ["docker"]:
+            # `docker run ... evalh ARGS`: the image's entrypoint is evalh, so ARGS are
+            # evalh arguments. Other docker commands (build -t evalh) are not invocations.
+            if words[1:2] == ["run"] and "evalh" in words:
+                problems += _check_command(words[words.index("evalh") :])
+            continue
         for i, word in enumerate(words):
             if word == "evalh" or (word.startswith("scripts/") and word.endswith(".py")):
                 problems += _check_command(words[i:])
@@ -194,6 +200,17 @@ class TestTheCheckerItself:
         )
 
         assert doc_problems(text) == []
+
+    def test_docker_run_arguments_are_checked_as_evalh_arguments(self) -> None:
+        text = (
+            "```bash\n"
+            "docker build -t evalh .\n"
+            'docker run --rm --env-file .env -v "$PWD/runs:/work/runs" evalh run --config c\n'
+            "docker run --rm evalh dataset validate datasets/secondbrain --strict\n"
+            "```\n"
+        )
+
+        assert command_problems(text) == ["evalh dataset validate: unknown flag --strict"]
 
     def test_unbalanced_quotes_in_prose_are_ignored(self) -> None:
         assert command_problems("`it's evalh diff`") == []

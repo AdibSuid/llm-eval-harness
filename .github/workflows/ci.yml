@@ -122,3 +122,24 @@ jobs:
             ${{ runner.temp }}/reports
           if-no-files-found: error
           retention-days: 14
+
+  container:
+    name: Container image (offline self-test)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Build image
+        run: docker build -t evalh:ci .
+      - name: Dataset validates inside the image
+        run: docker run --rm evalh:ci dataset validate datasets/secondbrain
+      - name: Mock pipeline passes the gate inside the image
+        run: |
+          docker run --rm --entrypoint sh evalh:ci -c '
+            set -e
+            evalh run --config configs/secondbrain.mock.toml --out runs/reference > /dev/null
+            evalh diff baselines/secondbrain-mock runs/reference/*/ \
+              --gate configs/gate.mock.toml > /dev/null
+          '

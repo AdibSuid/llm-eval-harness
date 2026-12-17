@@ -78,7 +78,7 @@ means nothing" (2) stops a stale baseline from being reported as a model regress
 | Comparability | Refuse a changed dataset, case set or judge (exit 2) | Diffing anyway with a warning | Judge scores from a different judge are a different measurement |
 | CI baseline | A committed mock run (`baselines/secondbrain-mock`) | Regenerating it in CI | A regenerated baseline would always match; a committed one catches drift |
 | Model IDs | Pinned versions | `-latest` aliases | An alias update between two runs would change the model silently |
-| Containers | No docker-compose | docker-compose | The CLI runs no services |
+| Containers | One image (`Dockerfile`), built and gate-tested in CI | docker-compose | The CLI runs no services; the image runs as a non-root user with bases pinned by digest |
 
 ## 4. Latency and cost
 
