@@ -6,8 +6,9 @@ all give ``None``, which is reported as "unknown", never as $0.
 """
 
 import datetime as dt
+import math
 import tomllib
-from collections.abc import Iterable
+from collections.abc import Iterable, Sequence
 from importlib import resources
 from pathlib import Path
 
@@ -59,3 +60,20 @@ class PriceTable:
             usage.input_tokens * price.input_usd_per_mtok
             + usage.output_tokens * price.output_usd_per_mtok
         ) / 1_000_000
+
+
+def sum_usage(usages: Sequence[TokenUsage]) -> TokenUsage | None:
+    """Total tokens; marked estimated if any part is. None when there is nothing to sum."""
+    if not usages:
+        return None
+    return TokenUsage(
+        input_tokens=sum(u.input_tokens for u in usages),
+        output_tokens=sum(u.output_tokens for u in usages),
+        source="estimated" if any(u.source == "estimated" for u in usages) else "provider",
+    )
+
+
+def sum_costs(costs: Sequence[float | None]) -> float | None:
+    """Sum of costs; None if any is unknown (a partial sum would understate silently)."""
+    known = [c for c in costs if c is not None]
+    return math.fsum(known) if len(known) == len(costs) else None

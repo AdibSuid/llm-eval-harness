@@ -12,7 +12,9 @@ from typer.testing import CliRunner
 from evalharness import cli
 from evalharness.cli import app
 from evalharness.config import load_config
-from evalharness.pairwise import PairwiseReport, PairwiseSummary
+from evalharness.pairwise import PairwiseReport, PairwiseSummary, mock_pairwise_responder
+from evalharness.providers.base import GenerationRequest, GenerationResponse
+from evalharness.providers.mock import MockProvider
 from evalharness.runner import load_run
 from evalharness.schemas import DatasetRef, RunSummary, StatusCounts, TargetConfig, TokenUsage
 
@@ -231,7 +233,47 @@ class TestPairwise:
         assert report["summary"]["n_judged"] > 0
         assert len(report["cases"]) == 20
         assert "B win rate" in result.stdout
+        assert "judge cost n/a" in result.stdout  # mock judge tokens are estimates
         assert "pipeline self-test" in result.stdout
+
+    def test_judge_cost_uses_the_shipped_price_table(
+        self, tmp_path: Path, no_env_file: list[str], monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        class PricedJudge(MockProvider):
+            @property
+            def name(self) -> str:
+                return "gemini"
+
+            async def generate(self, request: GenerationRequest) -> GenerationResponse:
+                response = await super().generate(request)
+                usage = TokenUsage(input_tokens=1_000_000, output_tokens=0)
+                return response.model_copy(update={"usage": usage})
+
+        def fake_build_judge(*_args: object, **_kwargs: object) -> MockProvider:
+            return PricedJudge(mock_pairwise_responder(), model="gemini-4-neon")
+
+        ref, deg = self.make_runs(tmp_path, no_env_file)
+        monkeypatch.setattr(cli, "build_judge", fake_build_judge)
+
+        result = runner.invoke(
+            app,
+            [
+                "pairwise",
+                str(ref),
+                str(deg),
+                "--config",
+                str(MOCK),
+                "--out",
+                str(tmp_path / "r.json"),
+                *no_env_file,
+            ],
+        )
+
+        assert result.exit_code == 0, result.output
+        summary = json.loads((tmp_path / "r.json").read_text())["summary"]
+        n_calls = 2 * summary["n_judged"]
+        assert summary["judge_cost_usd"] == pytest.approx(n_calls * 3.00)  # neon: $3.00 / 1M input
+        assert "judge cost $" in result.stdout
 
     def test_json_output_and_default_report_path(
         self, tmp_path: Path, no_env_file: list[str]
@@ -427,5 +469,6 @@ class TestRendering:
         text = cli._render_pairwise(PairwiseReport(summary=summary, cases=[]), Path("r.json"))
 
         assert "B win rate n/a (no decisive cases)" in text
+        assert "judge cost n/a" in text
         assert "judged 0 · consistent across orders 0\n" in text
         assert "self-test" not in text

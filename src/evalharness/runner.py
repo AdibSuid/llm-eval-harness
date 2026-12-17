@@ -14,7 +14,6 @@ Guarantees:
 import asyncio
 import contextlib
 import json
-import math
 import random
 import secrets
 from collections.abc import Mapping, Sequence
@@ -39,7 +38,7 @@ from evalharness.evaluators import (
 )
 from evalharness.evaluators._output import validated_output
 from evalharness.jsonutil import inline_schema_refs
-from evalharness.pricing import PriceTable
+from evalharness.pricing import PriceTable, sum_costs, sum_usage
 from evalharness.prompts import PromptError, PromptTemplate, load_prompt_dir, prompt_set_version
 from evalharness.providers.base import (
     GenerationRequest,
@@ -56,7 +55,6 @@ from evalharness.schemas import (
     Score,
     StatusCounts,
     TargetConfig,
-    TokenUsage,
 )
 from evalharness.tasks import TaskRegistry, default_registry
 
@@ -224,10 +222,10 @@ def summarize(
 ) -> RunSummary:
     ok = [r for r in results if r.status == "ok"]
     latencies = sorted(r.latency_ms for r in ok if r.latency_ms is not None)
-    target_cost = _sum_costs([r.cost_usd for r in ok]) if ok else None
+    target_cost = sum_costs([r.cost_usd for r in ok]) if ok else None
     # Model-based evaluator scores (the judge) carry their own usage.
     model_scores = [s for r in results for s in r.scores if s.usage is not None]
-    judge_cost = None if judge is None else _sum_costs([s.cost_usd for s in model_scores])
+    judge_cost = None if judge is None else sum_costs([s.cost_usd for s in model_scores])
     if target_cost is None or (judge is not None and judge_cost is None):
         total_cost = None
     else:
@@ -247,29 +245,13 @@ def summarize(
         ),
         latency_ms_p50=nearest_rank(latencies, 50),
         latency_ms_p95=nearest_rank(latencies, 95),
-        target_usage=_sum_usage([r.usage for r in results if r.usage is not None]),
+        target_usage=sum_usage([r.usage for r in results if r.usage is not None]),
         target_cost_usd=target_cost,
-        judge_usage=_sum_usage([s.usage for s in model_scores if s.usage is not None]),
+        judge_usage=sum_usage([s.usage for s in model_scores if s.usage is not None]),
         judge_cost_usd=judge_cost,
         total_cost_usd=total_cost,
         aggregates=[_aggregate(name, results) for name in evaluator_names],
     )
-
-
-def _sum_usage(usages: Sequence[TokenUsage]) -> TokenUsage | None:
-    if not usages:
-        return None
-    return TokenUsage(
-        input_tokens=sum(u.input_tokens for u in usages),
-        output_tokens=sum(u.output_tokens for u in usages),
-        source="estimated" if any(u.source == "estimated" for u in usages) else "provider",
-    )
-
-
-def _sum_costs(costs: Sequence[float | None]) -> float | None:
-    """Sum of known costs; None if any is unknown (a partial sum would understate silently)."""
-    known = [c for c in costs if c is not None]
-    return math.fsum(known) if len(known) == len(costs) else None
 
 
 def _aggregate(name: str, results: Sequence[EvalResult]) -> EvaluatorAggregate:
@@ -282,8 +264,8 @@ def _aggregate(name: str, results: Sequence[EvalResult]) -> EvaluatorAggregate:
         n_errors=sum(name in r.evaluator_errors for r in results),
         mean=sum(s.value for s in scores) / len(scores) if scores else None,
         pass_rate=sum(verdicts) / len(verdicts) if verdicts else None,
-        usage=_sum_usage([s.usage for s in model_scores if s.usage is not None]),
-        cost_usd=_sum_costs([s.cost_usd for s in model_scores]) if model_scores else None,
+        usage=sum_usage([s.usage for s in model_scores if s.usage is not None]),
+        cost_usd=sum_costs([s.cost_usd for s in model_scores]) if model_scores else None,
     )
 
 

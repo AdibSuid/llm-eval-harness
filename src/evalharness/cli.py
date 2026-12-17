@@ -27,6 +27,7 @@ from evalharness.pairwise import (
     compare_runs,
     mock_pairwise_responder,
 )
+from evalharness.pricing import PriceTable
 from evalharness.prompts import PromptError
 from evalharness.runner import LoadedRun, load_run, run_from_config
 from evalharness.schemas import RunSummary, TokenUsage
@@ -288,6 +289,10 @@ def _render_pairwise(report: PairwiseReport, path: Path) -> str:
         f"A wins {s.wins_a} · B wins {s.wins_b} · ties {s.ties} · errors {s.n_errors}",
         judged,
         rate,
+        (
+            f"judge cost {_money(s.judge_cost_usd)} · tokens {_usage_text(s.judge_usage)} "
+            "(list prices; lower bound)"
+        ),
         f"report: {path}",
     ]
     if s.judge.provider == "mock":
@@ -333,6 +338,7 @@ def pairwise(
                 retry=judge_spec.retry.policy(),
                 concurrency=loaded.config.run.concurrency,
                 judge_params=judge_spec.params(),
+                prices=PriceTable.default(),
             )
         finally:
             await judge.aclose()

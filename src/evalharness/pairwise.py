@@ -25,6 +25,7 @@ from pydantic import Field, JsonValue, NonNegativeInt, ValidationError
 from evalharness.evaluators._output import summarise, validated_output
 from evalharness.evaluators.base import EvaluatorError
 from evalharness.jsonutil import canonical_json, inline_schema_refs, parse_output
+from evalharness.pricing import PriceTable, sum_costs, sum_usage
 from evalharness.prompts import PromptTemplate, criteria_block, json_block, read_json_block
 from evalharness.providers.base import GenerationRequest, Provider
 from evalharness.providers.mock import Responder
@@ -34,11 +35,13 @@ from evalharness.schemas import (
     DatasetRef,
     EvalCase,
     EvalResult,
+    FiniteNonNegFloat,
     NonBlankStr,
     RunId,
     Slug,
     StrictModel,
     TargetConfig,
+    TokenUsage,
     UnitFloat,
     validation_messages,
 )
@@ -52,6 +55,8 @@ Winner = Literal["output_1", "output_2", "tie"]
 Outcome = Literal["a", "b", "tie"]
 _AS_A_FIRST: dict[Winner, Outcome] = {"output_1": "a", "output_2": "b", "tie": "tie"}
 _AS_B_FIRST: dict[Winner, Outcome] = {"output_1": "b", "output_2": "a", "tie": "tie"}
+Call = tuple[TokenUsage | None, float | None]
+"""(usage, list-price cost) of one judge call."""
 
 
 class PairwiseError(ValueError):
@@ -75,6 +80,9 @@ class PairwiseCase(StrictModel):
     """Judge verdicts mapped back to runs: [A shown first, B shown first]."""
     consistent: bool | None = None
     error: NonBlankStr | None = None
+    judge_usage: TokenUsage | None = None
+    """Tokens of both judge calls (judged cases only)."""
+    judge_cost_usd: FiniteNonNegFloat | None = None
 
 
 class PairwiseSummary(StrictModel):
@@ -96,6 +104,10 @@ class PairwiseSummary(StrictModel):
     b_win_rate: UnitFloat | None
     """wins_b / (wins_a + wins_b): ties and errors excluded."""
     b_win_rate_ci95: tuple[UnitFloat, UnitFloat] | None
+    judge_usage: TokenUsage | None = None
+    judge_cost_usd: FiniteNonNegFloat | None = None
+    """List-price judge cost; None if any judged case is unpriced, 0 if the judge was never
+    called. A lower bound: calls that failed report no usage."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -136,6 +148,7 @@ async def compare_runs(
     concurrency: int = 4,
     prompt: PromptTemplate | None = None,
     judge_params: Mapping[str, JsonValue] | None = None,
+    prices: PriceTable | None = None,
     sleep: Sleep = asyncio.sleep,
     rng: random.Random | None = None,
 ) -> PairwiseReport:
@@ -150,7 +163,7 @@ async def compare_runs(
     policy = retry or RetryPolicy()
     semaphore = asyncio.Semaphore(concurrency)
 
-    async def ask(case: EvalCase, first: object, second: object) -> Winner:
+    async def ask(case: EvalCase, first: object, second: object) -> tuple[Winner, Call]:
         system, user = template.render(
             task=case.task,
             task_input=json_block(case.input, _TAGS),
@@ -175,11 +188,12 @@ async def compare_runs(
             )
         except ProviderCallError as exc:
             raise EvaluatorError(f"judge call failed: {exc}") from exc
+        cost = None if prices is None else prices.cost_usd(judge.name, judge.model, response.usage)
         parsed = parse_output(response.text)
         if parsed.value is None:
             raise EvaluatorError(f"invalid pairwise verdict from judge: {parsed.error}")
         try:
-            return PairwiseVerdict.model_validate(parsed.value).winner
+            return PairwiseVerdict.model_validate(parsed.value).winner, (response.usage, cost)
         except ValidationError as exc:
             reason = summarise(validation_messages(exc))
             raise EvaluatorError(f"invalid pairwise verdict from judge: {reason}") from None
@@ -195,17 +209,22 @@ async def compare_runs(
             return PairwiseCase(case_id=case.id, outcome="tie", method="identical")
         async with semaphore:
             try:
-                first = _AS_A_FIRST[await ask(case, va.value, vb.value)]
-                second = _AS_B_FIRST[await ask(case, vb.value, va.value)]
+                winner_ab, call_ab = await ask(case, va.value, vb.value)
+                winner_ba, call_ba = await ask(case, vb.value, va.value)
             except EvaluatorError as exc:
                 return PairwiseCase(case_id=case.id, outcome=None, method="judge", error=str(exc))
+        first, second = _AS_A_FIRST[winner_ab], _AS_B_FIRST[winner_ba]
         consistent = first == second
+        calls = (call_ab, call_ba)
+        usages = [usage for usage, _ in calls if usage is not None]
         return PairwiseCase(
             case_id=case.id,
             outcome=first if consistent else "tie",
             method="judge",
             verdicts=[first, second],
             consistent=consistent,
+            judge_usage=sum_usage(usages),
+            judge_cost_usd=sum_costs([cost for _, cost in calls]),
         )
 
     async with asyncio.TaskGroup() as group:
@@ -237,6 +256,8 @@ async def compare_runs(
         consistency_rate=n_consistent / len(judged) if judged else None,
         b_win_rate=wins_b / decisive if decisive else None,
         b_win_rate_ci95=wilson_interval(wins_b, decisive),
+        judge_usage=sum_usage([c.judge_usage for c in judged if c.judge_usage is not None]),
+        judge_cost_usd=sum_costs([c.judge_cost_usd for c in judged]),
     )
     return PairwiseReport(summary=summary, cases=compared)
 

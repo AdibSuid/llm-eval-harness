@@ -16,11 +16,16 @@ from evalharness.pairwise import (
     mock_pairwise_responder,
     wilson_interval,
 )
-from evalharness.providers.base import GenerationRequest, PermanentProviderError
+from evalharness.pricing import PriceTable
+from evalharness.providers.base import (
+    GenerationRequest,
+    GenerationResponse,
+    PermanentProviderError,
+)
 from evalharness.providers.mock import MockProvider, ScriptedResponder
 from evalharness.providers.retry import RetryPolicy
 from evalharness.runner import LoadedRun, load_run, run_from_config, summarize, write_run
-from evalharness.schemas import EvalCase, EvalResult, TargetConfig
+from evalharness.schemas import EvalCase, EvalResult, TargetConfig, TokenUsage
 from evalharness.tasks import default_registry
 
 pytestmark = pytest.mark.anyio
@@ -219,6 +224,66 @@ class TestSummary:
 
     def test_wilson_interval_without_data(self) -> None:
         assert wilson_interval(0, 0) is None
+
+
+PRICES = PriceTable.load_text(
+    '[[price]]\nprovider = "mock"\nmodel = "judge-m"\ninput_usd_per_mtok = 2.0\n'
+    'output_usd_per_mtok = 10.0\nsource = "test"\nas_of = 2026-12-17\n'
+)
+
+
+class ReportedUsage(MockProvider):
+    """A mock judge whose usage looks provider-reported, so it can be priced."""
+
+    async def generate(self, request: GenerationRequest) -> GenerationResponse:
+        response = await super().generate(request)
+        return response.model_copy(
+            update={"usage": TokenUsage(input_tokens=1_000, output_tokens=100)}
+        )
+
+
+class TestJudgeCost:
+    async def run(self, judge: MockProvider, a: EvalResult, b: EvalResult) -> PairwiseReport:
+        return await compare_runs(
+            loaded_run("run-a", [a]),
+            loaded_run("run-b", [b]),
+            cases=CASES,
+            registry=REGISTRY,
+            judge=judge,
+            retry=FAST,
+            prices=PRICES,
+        )
+
+    async def test_judged_case_records_both_calls_and_the_summary_totals_them(self) -> None:
+        judge = ReportedUsage(mock_pairwise_responder(), model="judge-m")
+
+        report = await self.run(judge, ok(CASE, worse(CASE)), ok(CASE, run_id="run-b"))
+
+        [case] = report.cases
+        both_calls = TokenUsage(input_tokens=2_000, output_tokens=200)
+        expected = 2 * (1_000 * 2.0 + 100 * 10.0) / 1e6
+        assert case.judge_usage == both_calls
+        assert case.judge_cost_usd == pytest.approx(expected)
+        assert report.summary.judge_usage == both_calls
+        assert report.summary.judge_cost_usd == pytest.approx(expected)
+
+    async def test_estimated_judge_usage_is_never_priced(self) -> None:
+        judge = MockProvider(mock_pairwise_responder(), model="judge-m")
+
+        report = await self.run(judge, ok(CASE, worse(CASE)), ok(CASE, run_id="run-b"))
+
+        assert report.cases[0].judge_cost_usd is None
+        assert report.summary.judge_cost_usd is None
+        assert report.summary.judge_usage is not None
+        assert report.summary.judge_usage.source == "estimated"
+
+    async def test_no_judge_calls_cost_nothing(self) -> None:
+        judge = ReportedUsage(mock_pairwise_responder(), model="judge-m")
+
+        report = await self.run(judge, ok(CASE), ok(CASE, run_id="run-b"))
+
+        assert (report.summary.judge_cost_usd, report.summary.judge_usage) == (0.0, None)
+        assert report.cases[0].judge_usage is None
 
 
 class TestGuards:
