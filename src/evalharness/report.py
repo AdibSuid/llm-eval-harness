@@ -60,21 +60,26 @@ def _value(metric: str, value: float | None) -> str:
 
 
 def _delta(m: MetricDelta) -> str:
+    """The change as displayed. better/worse is judged on the rounded value, so a change
+    too small to show is neither (and never prints as -0.0)."""
     if m.delta is None:
         return _DASH
     kind = _kind(m.metric)
     if kind == "rate":
-        text = f"{m.delta * 100:+.1f} pp"
+        shown, text = round(m.delta * 100, 1) + 0.0, "{:+.1f} pp"
     elif kind == "usd":
-        text = f"{'+' if m.delta >= 0 else '-'}${abs(m.delta):.4f}"
+        shown, text = round(m.delta, 4) + 0.0, "{:+.4f}"
     elif kind == "ms":
-        text = f"{m.delta:+.1f} ms"
+        shown, text = round(m.delta, 1) + 0.0, "{:+.1f} ms"
     else:
-        text = f"{m.delta:+.3f}"
-    if abs(m.delta) < 1e-12:
-        return text
-    worse = m.delta < 0 if m.better == "higher" else m.delta > 0
-    return f"{text} ({'worse' if worse else 'better'})"
+        shown, text = round(m.delta, 3) + 0.0, "{:+.3f}"
+    out = text.format(shown)
+    if kind == "usd":
+        out = f"{out[0]}${out[1:]}"
+    if shown == 0:
+        return out
+    worse = shown < 0 if m.better == "higher" else shown > 0
+    return f"{out} ({'worse' if worse else 'better'})"
 
 
 def _target(ref: RunRef) -> str:

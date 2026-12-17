@@ -98,6 +98,16 @@ class TestSections:
         assert "| `latency_ms_p95` | 100.0 ms | 100.0 ms | +0.0 ms |" in text
         assert "| `rubric-judge.regressed` | - | 1 | - |" in text
 
+    @pytest.mark.parametrize("latency", [100.04, 99.96], ids=["up", "down"])
+    def test_changes_that_round_to_zero_are_not_labelled(self, latency: float) -> None:
+        cand = [
+            r.model_copy(update={"latency_ms": latency}) if r.status == "ok" else r for r in BASE
+        ]
+
+        text = render_markdown(diff_runs(run("base", BASE), run("cand", cand)))
+
+        assert "| `latency_ms_p50` | 100.0 ms | 100.0 ms | +0.0 ms |" in text
+
     def test_cost_section_shows_target_judge_and_total(self) -> None:
         diff = diff_runs(
             priced(run("base", BASE), 0.01, 0.02), priced(run("cand", BASE), 0.012, 0.02)
