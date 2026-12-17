@@ -395,7 +395,7 @@ class TestPairwise:
         assert "summary.json" in result.stderr
 
 
-def test_run_eval_script_defaults_to_the_gemini_config_and_needs_a_key(tmp_path: Path) -> None:
+def test_run_eval_script_defaults_to_the_mistral_config_and_needs_a_key(tmp_path: Path) -> None:
     env = {"PATH": "", "HOME": str(tmp_path)}
 
     proc = subprocess.run(
@@ -409,7 +409,7 @@ def test_run_eval_script_defaults_to_the_gemini_config_and_needs_a_key(tmp_path:
     )
 
     assert proc.returncode == 2, proc.stderr
-    assert "GEMINI_API_KEY is not set" in proc.stderr
+    assert "OPENAI_API_KEY is not set" in proc.stderr
 
 
 def test_run_eval_script_runs_the_mock_config(tmp_path: Path) -> None:
