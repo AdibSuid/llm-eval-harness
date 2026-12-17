@@ -1,13 +1,55 @@
 # llm-eval-harness
 
-A reusable Python CLI and library for evaluating LLM prompt workflows against
-versioned golden datasets: deterministic checks, LLM-as-judge rubric scoring,
-pairwise comparison, and CI regression gates.
+[![CI](https://github.com/AdibSuid/llm-eval-harness/actions/workflows/ci.yml/badge.svg)](https://github.com/AdibSuid/llm-eval-harness/actions/workflows/ci.yml)
 
-> **Status: M3 of 4 (work in progress).** Providers (Gemini, OpenAI-compatible,
-> offline mock), deterministic evaluators, the rubric judge, pairwise comparison,
-> run diffs with a regression gate, and the `evalh run` / `evalh pairwise` /
-> `evalh diff` commands exist. Full docs (M4) do not yet.
+A Python CLI and library that tests LLM prompt workflows against a versioned golden
+dataset and blocks a change in CI when quality drops or a comparison is invalid.
+
+## The problem
+
+SecondBrain AI runs three LLM workflows: extracting a checklist from a PDF, drafting an
+email reply and scheduling a daily plan. A prompt edit or a model upgrade can make any
+of them worse without anything crashing: output that no longer parses, a plan that
+drops a fixed meeting, a reply that misses the point. Spot checks by hand don't catch
+that, and LLM output varies from run to run.
+
+This harness runs every workflow over the same fixed cases, scores each output with
+deterministic checks and an LLM judge, compares the result with a baseline, and exits
+non-zero when a gate rule fails. Every report shows what the run cost, split into
+target and judge.
+
+## How it works
+
+```mermaid
+flowchart LR
+    D[Golden dataset] --> R
+    P[Versioned prompts] --> R
+    C[Run config] --> R
+    R[Runner<br/>concurrency, retries, deadlines] <--> T[Target model<br/>Gemini, Mistral or mock]
+    R --> E[Deterministic evaluators]
+    R --> J[Rubric judge] <--> JM[Judge model]
+    E --> A[(Run artifacts)]
+    J --> A
+    A --> PW[Pairwise comparison<br/>both orders]
+    A --> DF[Diff]
+    B[(Committed baseline)] --> DF
+    DF --> G{Gate rules}
+    G -->|exit 0, 1 or 2| CI[CI job and Markdown report]
+```
+
+- **Deterministic evaluators** check that output parses into the task's schema, meets
+  the task's own constraints (for example, a plan keeps every fixed event and stays
+  inside working hours), and optionally meets latency and cost limits.
+- **The rubric judge** grades each case against its own criteria, pass or fail per
+  criterion. Output that fails the schema scores 0 without a judge call.
+- **Pairwise comparison** judges two runs case by case in both orders, so position bias
+  cancels out and shows up as a consistency rate.
+- **The gate** compares a candidate run with a baseline and fails closed: missing data
+  or an unknown metric fails the check. It refuses comparisons that mean nothing
+  (a different dataset, case set or judge).
+
+Design decisions, rejected alternatives, cost and latency, failure modes and the
+judge's known biases are in [ARCHITECTURE.md](ARCHITECTURE.md).
 
 ## Benchmarks
 
@@ -30,33 +72,60 @@ by hand.
 No live run has been recorded yet. To fill this table, run `uv run python scripts/run_eval.py --config configs/secondbrain.mistral.toml`, then `uv run python scripts/update_benchmarks.py --config configs/secondbrain.mistral.toml runs/<run_id>`.
 <!-- benchmarks:end -->
 
-CI runs the same pipeline offline against a mock target and mock judge on every
-push, and gates it against a committed mock baseline: the unchanged pipeline must
-pass and a deliberately degraded one must fail. Those runs are pipeline self-tests
-that check the harness itself; their numbers say nothing about any model and are
-never reported as benchmarks.
+CI runs the same pipeline offline against a mock target and mock judge on every push,
+and gates it against a committed mock baseline: the unchanged pipeline must pass and a
+deliberately degraded one must fail. Those runs are pipeline self-tests that check the
+harness itself; their numbers say nothing about any model and are never reported as
+benchmarks.
 
 ## Quickstart
 
 Requires Python 3.11+ and [uv](https://docs.astral.sh/uv/).
 
+**Offline, no key, no cost:**
+
 ```bash
 uv sync
 uv run evalh dataset validate datasets/secondbrain
 
-# Offline: no key, no network, no cost
+# Run the mock pipeline, then gate it against the committed baseline (exit 0)
 uv run evalh run --config configs/secondbrain.mock.toml --out runs/ref
-uv run evalh run --config configs/secondbrain.mock.toml --mock-mode degraded --out runs/deg
-uv run evalh pairwise runs/ref/<run_id> runs/deg/<run_id> --config configs/secondbrain.mock.toml
-
-# Regression gate against the committed baseline: exit 0 pass, 1 fail
 uv run evalh diff baselines/secondbrain-mock runs/ref/<run_id> --gate configs/gate.mock.toml
-uv run evalh diff baselines/secondbrain-mock runs/deg/<run_id> --gate configs/gate.mock.toml
 
-# Live: Gemini API (billed). Put GEMINI_API_KEY in a local .env (never commit it).
+# A deliberately degraded run fails the same gate (exit 1)
+uv run evalh run --config configs/secondbrain.mock.toml --mock-mode degraded --out runs/deg
+uv run evalh diff baselines/secondbrain-mock runs/deg/<run_id> --gate configs/gate.mock.toml
+```
+
+**Live, against Mistral (billed):** put your Mistral key in a local `.env` as
+`OPENAI_API_KEY` (never commit it). Mistral's free plan has no API access, so enable
+pay-as-you-go first.
+
+```bash
 cp .env.example .env
 uv run python scripts/run_eval.py
+uv run python scripts/update_benchmarks.py runs/<run_id>
 ```
+
+`scripts/run_eval.py` uses `configs/secondbrain.mistral.toml` by default. To run the
+Gemini config instead, set `GEMINI_API_KEY` and pass
+`--config configs/secondbrain.gemini.toml`.
+
+## Commands
+
+| Command | What it does |
+| --- | --- |
+| `evalh dataset validate PATH` | Validates a golden dataset (exit 1 on any invalid case) |
+| `evalh dataset stats PATH` | Shows case counts per task and the dataset's content hash |
+| `evalh run --config FILE` | Runs every case and writes `runs/<run_id>/` |
+| `evalh pairwise A B --config FILE` | Judges two runs case by case, in both orders |
+| `evalh diff BASELINE CANDIDATE --gate FILE` | Diffs two runs and applies a gate |
+| `scripts/run_eval.py` | `evalh run` with the live Mistral config as the default |
+| `scripts/update_benchmarks.py` | Records a live run and renders the benchmark table |
+| `scripts/update_baseline.py` | Regenerates the committed mock baseline used by CI |
+
+Exit codes: 0 success, 1 a validation or gate failure, 2 a usage error or runs that
+cannot be compared. Results go to stdout and diagnostics to stderr.
 
 Each run writes `runs/<run_id>/` with `results.jsonl` (per case), `config.json`
 (settings, including `schema_mode`; never key values) and `summary.json` (written
@@ -71,16 +140,9 @@ with `--md-out` / `--json-out`). It reports metric changes, a target/judge/total
 cost table, per-case flips with each evaluator's reason, and an exact McNemar p-value
 per evaluator (informational, never gated).
 
-| Exit | Meaning |
-| --- | --- |
-| 0 | Gate passed, or no gate given |
-| 1 | At least one gate check failed |
-| 2 | Runs not comparable (dataset, cases or judge changed), or a bad run or gate file |
-
 Gate rules are TOML. Each names a metric and one or more checks: `min`, `max`,
-`max_drop`, `max_increase`, `max_increase_pct`. The gate fails closed: a missing
-value fails unless the rule sets `allow_missing = true`, and an unknown metric name
-always fails.
+`max_drop`, `max_increase`, `max_increase_pct`. A missing value fails unless the rule
+sets `allow_missing = true`, and an unknown metric name always fails.
 
 ```toml
 [[rule]]
@@ -100,6 +162,19 @@ note = "SecondBrain parses these outputs directly"
   the CI baseline with `uv run python scripts/update_baseline.py`, review
   `git diff baselines/`, and commit it.
 
+## Repository layout
+
+```text
+src/evalharness/      library and CLI (runner, providers, evaluators, diff, gate, reports)
+datasets/secondbrain/ golden cases, one JSONL file per task
+prompts/secondbrain/  versioned prompt templates
+configs/              run configs (mock, Gemini, Mistral) and gate rules
+baselines/            committed mock run that CI gates against
+benchmarks/           recorded live runs behind the README table (once recorded)
+scripts/              run_eval, update_benchmarks, update_baseline
+tests/                offline test suite (network access is blocked)
+```
+
 ## Development
 
 ```bash
@@ -107,6 +182,17 @@ uv run ruff check . && uv run ruff format --check .
 uv run mypy
 uv run pytest --cov
 ```
+
+The test suite is offline and keeps 100% branch coverage. It also checks the docs:
+every path and command they mention must exist, and the benchmark table must match
+the recorded run.
+
+## Limitations
+
+The 20 golden cases are synthetic, written by an LLM and not yet reviewed by a person.
+The judge comes from the same vendor as the target, and its agreement with human
+labels has not been measured. Costs are list-price lower bounds. See
+[ARCHITECTURE.md](ARCHITECTURE.md) for the full list.
 
 ## License
 

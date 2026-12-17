@@ -125,6 +125,16 @@ def test_doc_references_and_commands_are_real(doc: str) -> None:
     assert doc_problems((REPO / doc).read_text(encoding="utf-8")) == []
 
 
+def test_readme_leads_with_problem_diagram_benchmarks_and_quickstart() -> None:
+    text = (REPO / "README.md").read_text(encoding="utf-8")
+    headings = re.findall(r"^## (.+)$", text, flags=re.MULTILINE)
+
+    assert headings[:4] == ["The problem", "How it works", "Benchmarks", "Quickstart"]
+    how_it_works = text.split("## How it works", 1)[1].split("\n## ", 1)[0]
+    assert "```mermaid\nflowchart" in how_it_works
+    assert "[ARCHITECTURE.md](ARCHITECTURE.md)" in text
+
+
 def test_architecture_statistics_are_computed_not_typed() -> None:
     """The worked examples in ARCHITECTURE.md must match the functions the harness uses."""
     text = (REPO / "ARCHITECTURE.md").read_text(encoding="utf-8")
