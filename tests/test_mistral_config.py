@@ -17,7 +17,11 @@ pytestmark = pytest.mark.anyio
 
 REPO = Path(__file__).resolve().parents[1]
 MISTRAL = REPO / "configs" / "secondbrain.mistral.toml"
-LIVE_CONFIGS = [REPO / "configs" / "secondbrain.gemini.toml", MISTRAL]
+LIVE_CONFIGS = [
+    REPO / "configs" / "secondbrain.gemini.toml",
+    MISTRAL,
+    REPO / "configs" / "secondbrain.groq.toml",
+]
 ENV = {"OPENAI_API_KEY": "test-key"}
 SCHEMA: dict[str, JsonValue] = {"type": "object", "properties": {"a": {"type": "string"}}}
 

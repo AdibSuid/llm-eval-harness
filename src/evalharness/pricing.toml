@@ -10,6 +10,10 @@
 # page lists the same figures. Because the key is openai-compat plus the model ID, these
 # prices apply to any OpenAI-compatible endpoint serving that ID.
 #
+# Groq (called through the openai-compat provider): source
+# https://console.groq.com/docs/models (the price column of the models table), read
+# 2026-12-18. groq.com/pricing showed no price list when fetched that day.
+#
 # Known simplifications (estimates are conservative, i.e. may overstate cost):
 # - Output prices include thinking tokens, matching how the adapters count them.
 # - Context-cache discounts, Batch API pricing and surcharges (such as Mistral's
@@ -59,3 +63,21 @@ output_usd_per_mtok = 2.10
 source = "https://docs.mistral.ai/inference/pricing"
 as_of = 2026-12-18
 notes = "Mistral Large 4 (v26.10); cached-input price ($0.07) not applied."
+
+[[price]]
+provider = "openai-compat"
+model = "openai/gpt-oss-20b"
+input_usd_per_mtok = 0.17
+output_usd_per_mtok = 0.36
+source = "https://console.groq.com/docs/models"
+as_of = 2026-12-18
+notes = "GPT-OSS 20B on Groq; priced on the usage Groq reports."
+
+[[price]]
+provider = "openai-compat"
+model = "openai/gpt-oss-120b"
+input_usd_per_mtok = 0.33
+output_usd_per_mtok = 0.71
+source = "https://console.groq.com/docs/models"
+as_of = 2026-12-18
+notes = "GPT-OSS 120B on Groq; priced on the usage Groq reports."
