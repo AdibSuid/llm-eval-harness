@@ -4,36 +4,12 @@ All of them skip results whose call failed (status != "ok"): those are already
 counted in the run's status counts, and scoring them again would double-count.
 """
 
-from pydantic import BaseModel, JsonValue, ValidationError
+from pydantic import JsonValue, ValidationError
 
+from evalharness.evaluators._output import summarise, validated_output, validation_messages
 from evalharness.jsonutil import parse_output
 from evalharness.schemas import EvalCase, EvalResult, Score
 from evalharness.tasks import TaskRegistry
-
-_MAX_REASONS = 3
-
-
-def _summarise(messages: list[str]) -> str:
-    shown = "; ".join(messages[:_MAX_REASONS])
-    hidden = len(messages) - _MAX_REASONS
-    return f"{shown} (+{hidden} more)" if hidden > 0 else shown
-
-
-def _validation_messages(exc: ValidationError) -> list[str]:
-    return [
-        f"{'.'.join(str(p) for p in err['loc']) or '(root)'}: {err['msg']}"
-        for err in exc.errors(include_url=False)
-    ]
-
-
-def _validated_output(registry: TaskRegistry, case: EvalCase, raw: str | None) -> BaseModel | None:
-    parsed = parse_output(raw)
-    if parsed.value is None:
-        return None
-    try:
-        return registry.get(case.task).validate_output(parsed.value)
-    except ValidationError:
-        return None
 
 
 class SchemaValidity:
@@ -56,7 +32,7 @@ class SchemaValidity:
         try:
             self._registry.get(case.task).validate_output(parsed.value)
         except ValidationError as exc:
-            reason = _summarise(_validation_messages(exc))
+            reason = summarise(validation_messages(exc))
             return Score(
                 evaluator=self.name, value=0.0, passed=False, reason=reason, details=details
             )
@@ -77,7 +53,7 @@ class TaskConstraints:
         spec = self._registry.get(case.task)
         if spec.constraints is None or result.status != "ok":
             return None
-        output = _validated_output(self._registry, case, result.raw_output)
+        output = validated_output(self._registry, case, result.raw_output)
         if output is None:
             return Score(
                 evaluator=self.name,
@@ -85,12 +61,12 @@ class TaskConstraints:
                 passed=False,
                 reason="output failed schema validation; constraints not checked",
             )
-        problems = spec.constraints(spec.validate_input(case.input), output)
+        problems = spec.constraints(spec.validate_input(case.input), output.model)
         return Score(
             evaluator=self.name,
             value=0.0 if problems else 1.0,
             passed=not problems,
-            reason=_summarise(problems) if problems else "all constraints satisfied",
+            reason=summarise(problems) if problems else "all constraints satisfied",
             details={"problems": list(problems)},
         )
 

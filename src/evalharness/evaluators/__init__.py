@@ -7,12 +7,15 @@ from evalharness.evaluators.deterministic import (
     SchemaValidity,
     TaskConstraints,
 )
+from evalharness.evaluators.judge import RubricJudge, mock_rubric_responder
 
 __all__ = [
     "CostBudget",
     "Evaluator",
     "EvaluatorError",
     "LatencySLO",
+    "RubricJudge",
     "SchemaValidity",
     "TaskConstraints",
+    "mock_rubric_responder",
 ]

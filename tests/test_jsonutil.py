@@ -1,8 +1,11 @@
 """Parsing raw model text into a JSON object: normalise trivially, never repair."""
 
+import json
+
 import pytest
 
-from evalharness.jsonutil import canonical_json, parse_output, strict_loads
+from evalharness.jsonutil import canonical_json, inline_schema_refs, parse_output, strict_loads
+from evalharness.tasks.secondbrain import DailyPlan
 
 
 class TestParseOutput:
@@ -66,3 +69,48 @@ def test_canonical_json_is_key_order_independent() -> None:
         == canonical_json({"a": "é", "b": 1})
         == '{"a":"é","b":1}'
     )
+
+
+class TestInlineSchemaRefs:
+    def test_inlines_defs_and_keeps_sibling_keywords(self) -> None:
+        schema = {
+            "type": "object",
+            "properties": {
+                "item": {"$ref": "#/$defs/Item", "description": "the item"},
+                "items": {"type": "array", "items": {"$ref": "#/$defs/Item"}},
+            },
+            "$defs": {"Item": {"type": "object", "properties": {"text": {"type": "string"}}}},
+        }
+
+        inlined = inline_schema_refs(schema)
+
+        item = {"type": "object", "properties": {"text": {"type": "string"}}}
+        assert inlined == {
+            "type": "object",
+            "properties": {
+                "item": {**item, "description": "the item"},
+                "items": {"type": "array", "items": item},
+            },
+        }
+        assert "$defs" in schema  # input not mutated
+
+    def test_pydantic_schemas_come_out_ref_free(self) -> None:
+        text = json.dumps(inline_schema_refs(DailyPlan.model_json_schema()))
+
+        assert "$ref" not in text
+        assert "$defs" not in text
+
+    @pytest.mark.parametrize(
+        ("schema", "message"),
+        [
+            (
+                {"$ref": "#/$defs/Node", "$defs": {"Node": {"items": {"$ref": "#/$defs/Node"}}}},
+                "recursive",
+            ),
+            ({"$ref": "https://example.com/schema.json"}, "unsupported \\$ref"),
+            ({"$ref": "#/$defs/Missing", "$defs": {}}, "unsupported \\$ref"),
+        ],
+    )
+    def test_rejects_refs_it_cannot_inline(self, schema: dict[str, object], message: str) -> None:
+        with pytest.raises(ValueError, match=message):
+            inline_schema_refs(schema)
