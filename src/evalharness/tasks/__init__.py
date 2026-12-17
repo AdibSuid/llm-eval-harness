@@ -7,7 +7,7 @@ are validated against the output model at evaluation time.
 
 import json
 import re
-from collections.abc import Iterable, Iterator, Mapping
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 
 from pydantic import BaseModel, JsonValue
@@ -68,9 +68,6 @@ class TaskRegistry:
 
     def __contains__(self, name: object) -> bool:
         return name in self._specs
-
-    def __iter__(self) -> Iterator[TaskSpec]:
-        return iter(self._specs[name] for name in self.names())
 
     def __len__(self) -> int:
         return len(self._specs)

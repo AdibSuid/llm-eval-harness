@@ -65,6 +65,8 @@ filterwarnings = ["error"]
 [tool.coverage.run]
 branch = true
 source = ["evalharness"]
+# Runs in a subprocess (see tests/test_cli.py::test_module_entry_point_runs), which coverage cannot trace.
+omit = ["*/evalharness/__main__.py"]
 
 [tool.coverage.report]
 show_missing = true
