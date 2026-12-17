@@ -1,12 +1,23 @@
-# List prices, USD per 1M tokens, Gemini API Standard (paid) tier, text.
+# List prices, USD per 1M tokens, text. Each entry cites the page it was read from and
+# the date. Only prices quoted verbatim from that page are listed; re-check before
+# relying on cost figures. Prices are keyed by provider and model ID.
 #
-# Source: https://ai.google.dev/gemini-api/docs/pricing (redirects to
-# https://aistudio.google.com/docs/pricing), read 2026-12-17. Only prices quoted
-# verbatim from that page are listed; re-check before relying on cost figures.
+# Gemini: API Standard (paid) tier. Source: https://ai.google.dev/gemini-api/docs/pricing
+# (redirects to https://aistudio.google.com/docs/pricing), read 2026-12-17.
+#
+# Mistral (called through the openai-compat provider): source
+# https://docs.mistral.ai/inference/pricing, read 2026-12-18; each model's own docs
+# page lists the same figures. Because the key is openai-compat plus the model ID, these
+# prices apply to any OpenAI-compatible endpoint serving that ID.
+#
+# Groq (called through the openai-compat provider): source
+# https://console.groq.com/docs/models (the price column of the models table), read
+# 2026-12-18. groq.com/pricing showed no price list when fetched that day.
 #
 # Known simplifications (estimates are conservative, i.e. may overstate cost):
-# - Output prices include thinking tokens, matching how the adapter counts them.
-# - Implicit context-cache discounts and Batch API pricing are not applied.
+# - Output prices include thinking tokens, matching how the adapters count them.
+# - Context-cache discounts, Batch API pricing and surcharges (such as Mistral's
+#   regional inference) are not applied.
 
 [[price]]
 provider = "gemini"
@@ -34,3 +45,39 @@ output_usd_per_mtok = 20.00
 source = "https://ai.google.dev/gemini-api/docs/pricing"
 as_of = 2026-12-17
 notes = "Standard tier; no prompt-length tiers listed; output includes thinking tokens."
+
+[[price]]
+provider = "openai-compat"
+model = "mistral-small-2603"
+input_usd_per_mtok = 0.15
+output_usd_per_mtok = 0.60
+source = "https://docs.mistral.ai/inference/pricing"
+as_of = 2026-12-18
+notes = "Mistral Small 4 (v26.03); mistral-small-latest pointed here on 2026-12-18."
+
+[[price]]
+provider = "openai-compat"
+model = "mistral-large-4-0"
+input_usd_per_mtok = 0.70
+output_usd_per_mtok = 2.10
+source = "https://docs.mistral.ai/inference/pricing"
+as_of = 2026-12-18
+notes = "Mistral Large 4 (v26.10); cached-input price ($0.07) not applied."
+
+[[price]]
+provider = "openai-compat"
+model = "openai/gpt-oss-20b"
+input_usd_per_mtok = 0.17
+output_usd_per_mtok = 0.36
+source = "https://console.groq.com/docs/models"
+as_of = 2026-12-18
+notes = "GPT-OSS 20B on Groq; priced on the usage Groq reports."
+
+[[price]]
+provider = "openai-compat"
+model = "openai/gpt-oss-120b"
+input_usd_per_mtok = 0.33
+output_usd_per_mtok = 0.71
+source = "https://console.groq.com/docs/models"
+as_of = 2026-12-18
+notes = "GPT-OSS 120B on Groq; priced on the usage Groq reports."

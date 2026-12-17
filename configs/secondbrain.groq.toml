@@ -1,0 +1,65 @@
+# Live run against Groq's OpenAI-compatible chat completions API: the smaller GPT-OSS
+# model as the target and the larger one as the judge. Both are on Groq's production
+# (not preview) list.
+#
+# Model IDs, list prices and API behaviour checked against Groq's docs on 2026-12-18
+# (https://console.groq.com/docs/models; prices in src/evalharness/pricing.toml).
+# Groq's llama-3.x models are listed there too but were scheduled for shutdown on
+# 2026-08-16, so they are not used.
+#
+# The base URL is set here rather than in .env, so each run's config.json records
+# where its requests went. The key is read from GROQ_API_KEY in a local .env file
+# (never committed) or the environment.
+#
+#   uv run python scripts/run_eval.py --config configs/secondbrain.groq.toml
+
+[run]
+name = "secondbrain-groq"
+dataset = "../datasets/secondbrain"
+prompts = "../prompts/secondbrain/v1"
+out_dir = "../runs"
+concurrency = 1  # one case at a time: Groq's per-minute token limits are low
+case_timeout_s = 300
+
+[target]
+provider = "openai-compat"
+model = "openai/gpt-oss-20b"
+base_url = "https://api.groq.com/openai/v1"
+api_key_env = "GROQ_API_KEY"
+schema_mode = "json_schema"
+# GPT-OSS models reason before answering. The reasoning comes back in a separate field,
+# which the harness ignores, but it is generated within this output-token budget.
+max_output_tokens = 4096
+timeout_s = 120
+# temperature and seed are unset, so Groq's defaults apply, as in an app call.
+#
+# schema_mode = "json_schema" sends the output schema in best-effort (non-strict) mode.
+# There, Groq itself rejects output that does not match the schema with HTTP 400, so
+# such a case is recorded as a failed call, not as a schema-invalid output.
+
+[target.retry]
+max_attempts = 6
+attempt_timeout_s = 120
+# A 429 carries retry-after in seconds. Waits up to a minute (per-minute limits) are
+# taken; a longer one (a daily limit) ends the case at once.
+max_delay_s = 60
+
+[judge]
+provider = "openai-compat"
+model = "openai/gpt-oss-120b"
+base_url = "https://api.groq.com/openai/v1"
+api_key_env = "GROQ_API_KEY"
+schema_mode = "json_schema"
+temperature = 0.0  # lowers the judge's run-to-run variance (Groq sends 1e-8)
+max_output_tokens = 4096
+timeout_s = 120
+
+[judge.retry]
+max_attempts = 6
+attempt_timeout_s = 120
+max_delay_s = 60
+
+[evaluators]
+# As in the other live configs: product thresholds stay off until they are agreed.
+# latency_slo_ms = 20000
+# cost_budget_usd = 0.01

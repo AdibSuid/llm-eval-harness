@@ -1,0 +1,58 @@
+# Live run against Mistral's OpenAI-compatible chat completions API: a fast model as
+# the target and a stronger model as the judge.
+#
+# Model IDs and list prices checked against Mistral's docs on 2026-12-18 (see
+# src/evalharness/pricing.toml). The IDs are pinned versions, not aliases
+# (mistral-small-latest pointed to mistral-small-2603 that day), so an alias update
+# cannot swap the model between two runs you mean to compare.
+#
+# The base URL is set here rather than in .env, so each run's config.json records
+# where its requests went. The key is read from OPENAI_API_KEY in a local .env file
+# (never committed) or the environment. Calls are billed, and Mistral's free plan has
+# no API access: requests fail with HTTP 402 until pay-as-you-go is enabled.
+#
+#   uv run python scripts/run_eval.py --config configs/secondbrain.mistral.toml
+
+[run]
+name = "secondbrain-mistral"
+dataset = "../datasets/secondbrain"
+prompts = "../prompts/secondbrain/v1"
+out_dir = "../runs"
+concurrency = 1  # one case at a time, to stay under per-account rate limits
+case_timeout_s = 300
+
+[target]
+provider = "openai-compat"
+model = "mistral-small-2603"
+base_url = "https://api.mistral.ai/v1"
+api_key_env = "OPENAI_API_KEY"
+schema_mode = "json_schema"
+timeout_s = 120
+# temperature is unset, so Mistral's default for this model applies, as in an app call.
+# seed is unset: Mistral's parameter is random_seed, which this adapter does not send.
+#
+# If Mistral rejects the output schemas (HTTP 400 or 422 naming a schema keyword), set
+# schema_mode = "json" here and in [judge]. That is plain JSON mode; the harness's own
+# schema-validity evaluator still checks every output.
+
+[target.retry]
+max_attempts = 5  # rate-limit (429) and server (5xx) errors are retried with backoff
+attempt_timeout_s = 120
+
+[judge]
+provider = "openai-compat"
+model = "mistral-large-4-0"
+base_url = "https://api.mistral.ai/v1"
+api_key_env = "OPENAI_API_KEY"
+schema_mode = "json_schema"
+temperature = 0.0  # lowers the judge's run-to-run variance
+timeout_s = 120
+
+[judge.retry]
+max_attempts = 5
+attempt_timeout_s = 120
+
+[evaluators]
+# As in the Gemini config: product thresholds stay off until they are agreed.
+# latency_slo_ms = 20000
+# cost_budget_usd = 0.01

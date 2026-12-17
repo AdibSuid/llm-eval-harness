@@ -1,0 +1,55 @@
+# Regression gate for live Groq runs (configs/secondbrain.groq.toml).
+#
+# CALIBRATED FROM ONE A/A PAIR. The same config was run twice without changes
+# (benchmarks/secondbrain-groq/ and benchmarks/secondbrain-groq-aa/); their differences
+# are the noise floor, and each tolerance below sits just above it. One pair is a
+# single sample of that noise: add A/A pairs to tighten it, and re-calibrate whenever
+# the models, prompts or dataset change. tests/test_gate.py checks that this gate
+# passes the pair it was calibrated on.
+#
+#   uv run evalh diff benchmarks/secondbrain-groq runs/<run_id> --gate configs/gate.groq.toml
+
+[[rule]]
+metric = "error_rate"
+max = 0.05
+note = "policy: at most 1 failed call in 20 cases (A/A: none)"
+
+[[rule]]
+metric = "timeout_rate"
+max = 0.05
+note = "policy (A/A: none)"
+
+[[rule]]
+metric = "schema-validity.pass_rate"
+min = 0.95
+max_drop = 0.05
+note = "policy: SecondBrain parses these outputs directly (A/A: 100% both runs)"
+
+[[rule]]
+metric = "task-constraints.pass_rate"
+max_drop = 0.08
+note = "one flip in 13 scored cases (7.7 pp) is noise (A/A: one flip); two is not"
+
+[[rule]]
+metric = "task-constraints.regressed"
+max = 1
+
+[[rule]]
+metric = "rubric-judge.regressed"
+max = 2
+note = "A/A: 2 pass-to-fail and 2 fail-to-pass flips with nothing changed"
+
+[[rule]]
+metric = "rubric-judge.mean"
+max_drop = 0.05
+note = "A/A: moved 0.025; twice that, since one pair is a single sample"
+
+[[rule]]
+metric = "latency_ms_p95"
+max_increase_pct = 25
+note = "A/A: within 3%, but both runs were minutes apart; shared-service load varies more"
+
+[[rule]]
+metric = "total_cost_usd"
+max_increase_pct = 10
+note = "A/A: within 2%; output length (reasoning included) drives cost"

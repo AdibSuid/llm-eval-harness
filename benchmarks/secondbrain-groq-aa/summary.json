@@ -1,0 +1,90 @@
+{
+  "schema_version": 2,
+  "run_id": "20261217T175532Z-382e03",
+  "created_at": "2026-12-17T17:55:32.554123Z",
+  "harness_version": "0.1.0",
+  "git_sha": "89cdcffcfd2ebe7d0c231effe4d5daf02d0f9304",
+  "dataset": {
+    "name": "secondbrain",
+    "sha256": "3cdaf386dd8d08f52705659222eba155310b446e79a364b8a3e3c5455987d0dd",
+    "n_cases": 20
+  },
+  "target": {
+    "provider": "openai-compat",
+    "model": "openai/gpt-oss-20b",
+    "prompt_version": "f2faf126ee86",
+    "params": {
+      "schema_mode": "json_schema",
+      "max_output_tokens": 4096,
+      "base_url": "https://api.groq.com/openai/v1",
+      "timeout_s": 120.0,
+      "max_attempts": 6
+    }
+  },
+  "judge": {
+    "provider": "openai-compat",
+    "model": "openai/gpt-oss-120b",
+    "prompt_version": "be19e9a4e5c5",
+    "params": {
+      "schema_mode": "json_schema",
+      "temperature": 0.0,
+      "max_output_tokens": 4096,
+      "base_url": "https://api.groq.com/openai/v1",
+      "timeout_s": 120.0,
+      "max_attempts": 6
+    }
+  },
+  "counts": {
+    "ok": 20,
+    "error": 0,
+    "timeout": 0
+  },
+  "latency_ms_p50": 1340.4819999996107,
+  "latency_ms_p95": 3025.8287920005387,
+  "target_usage": {
+    "input_tokens": 19031,
+    "output_tokens": 19374,
+    "source": "provider"
+  },
+  "target_cost_usd": 0.01020991,
+  "judge_usage": {
+    "input_tokens": 24581,
+    "output_tokens": 10455,
+    "source": "provider"
+  },
+  "judge_cost_usd": 0.01553478,
+  "total_cost_usd": 0.02574469,
+  "aggregates": [
+    {
+      "evaluator": "schema-validity",
+      "n_scored": 20,
+      "n_errors": 0,
+      "mean": 1.0,
+      "pass_rate": 1.0,
+      "usage": null,
+      "cost_usd": null
+    },
+    {
+      "evaluator": "task-constraints",
+      "n_scored": 13,
+      "n_errors": 0,
+      "mean": 0.7692307692307693,
+      "pass_rate": 0.7692307692307693,
+      "usage": null,
+      "cost_usd": null
+    },
+    {
+      "evaluator": "rubric-judge",
+      "n_scored": 20,
+      "n_errors": 0,
+      "mean": 0.8666666666666666,
+      "pass_rate": 0.7,
+      "usage": {
+        "input_tokens": 24581,
+        "output_tokens": 10455,
+        "source": "provider"
+      },
+      "cost_usd": 0.01553478
+    }
+  ]
+}

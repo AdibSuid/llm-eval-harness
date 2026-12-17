@@ -1,0 +1,57 @@
+{
+  "run": {
+    "name": "secondbrain-groq",
+    "dataset": "../datasets/secondbrain",
+    "prompts": "../prompts/secondbrain/v1",
+    "out_dir": "../runs",
+    "concurrency": 1,
+    "case_timeout_s": 300.0
+  },
+  "target": {
+    "provider": "openai-compat",
+    "model": "openai/gpt-oss-20b",
+    "api_key_env": "GROQ_API_KEY",
+    "base_url": "https://api.groq.com/openai/v1",
+    "schema_mode": "json_schema",
+    "thinking_level": null,
+    "temperature": null,
+    "max_output_tokens": 4096,
+    "seed": null,
+    "timeout_s": 120.0,
+    "retry": {
+      "max_attempts": 6,
+      "base_delay_s": 1.0,
+      "max_delay_s": 60.0,
+      "attempt_timeout_s": 120.0
+    },
+    "mock_mode": null,
+    "mock_seed": null
+  },
+  "judge": {
+    "provider": "openai-compat",
+    "model": "openai/gpt-oss-120b",
+    "api_key_env": "GROQ_API_KEY",
+    "base_url": "https://api.groq.com/openai/v1",
+    "schema_mode": "json_schema",
+    "thinking_level": null,
+    "temperature": 0.0,
+    "max_output_tokens": 4096,
+    "seed": null,
+    "timeout_s": 120.0,
+    "retry": {
+      "max_attempts": 6,
+      "base_delay_s": 1.0,
+      "max_delay_s": 60.0,
+      "attempt_timeout_s": 120.0
+    },
+    "mock_mode": null,
+    "mock_seed": null
+  },
+  "evaluators": {
+    "schema_validity": true,
+    "task_constraints": true,
+    "rubric_judge": true,
+    "latency_slo_ms": null,
+    "cost_budget_usd": null
+  }
+}

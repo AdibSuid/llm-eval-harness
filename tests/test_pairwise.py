@@ -24,7 +24,14 @@ from evalharness.providers.base import (
 )
 from evalharness.providers.mock import MockProvider, ScriptedResponder
 from evalharness.providers.retry import RetryPolicy
-from evalharness.runner import LoadedRun, load_run, run_from_config, summarize, write_run
+from evalharness.runner import (
+    LoadedRun,
+    SamplingParams,
+    load_run,
+    run_from_config,
+    summarize,
+    write_run,
+)
 from evalharness.schemas import EvalCase, EvalResult, TargetConfig, TokenUsage
 from evalharness.tasks import default_registry
 
@@ -361,3 +368,37 @@ class TestRunFiles:
         assert s.wins_a > 0
         assert s.wins_b == 0
         assert s.wins_a + s.ties == s.n_cases == 20
+
+
+class RecordingJudge(MockProvider):
+    """A mock judge that remembers the sampling settings each request asked for."""
+
+    sampling: list[SamplingParams]
+
+    async def generate(self, request: GenerationRequest) -> GenerationResponse:
+        self.sampling.append(
+            SamplingParams(request.temperature, request.max_output_tokens, request.seed)
+        )
+        return await super().generate(request)
+
+
+@pytest.mark.parametrize(
+    "sampling",
+    [SamplingParams(), SamplingParams(temperature=0.0, max_output_tokens=512, seed=7)],
+    ids=["provider-defaults", "configured"],
+)
+async def test_judge_sampling_settings_are_sent_on_every_call(sampling: SamplingParams) -> None:
+    judge = RecordingJudge(mock_pairwise_responder(), model="judge-m")
+    judge.sampling = []
+
+    await compare_runs(
+        loaded_run("run-a", [ok(CASE, worse(CASE))]),
+        loaded_run("run-b", [ok(CASE, run_id="run-b")]),
+        cases=CASES,
+        registry=REGISTRY,
+        judge=judge,
+        retry=FAST,
+        judge_sampling=sampling,
+    )
+
+    assert judge.sampling == [sampling, sampling]  # both orders
