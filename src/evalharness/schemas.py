@@ -18,6 +18,7 @@ from pydantic import (
     NonNegativeInt,
     PositiveInt,
     StringConstraints,
+    ValidationError,
     field_validator,
     model_validator,
 )
@@ -214,3 +215,11 @@ class RunSummary(StrictModel):
 def _reject_duplicate_evaluators(names: list[str]) -> None:
     if dupes := _duplicates(names):
         raise ValueError(f"duplicate evaluator names: {dupes}")
+
+
+def validation_messages(exc: ValidationError) -> list[str]:
+    """One ``dotted.path: message`` line per error, for human-facing error reports."""
+    return [
+        f"{'.'.join(str(p) for p in err['loc']) or '(root)'}: {err['msg']}"
+        for err in exc.errors(include_url=False)
+    ]

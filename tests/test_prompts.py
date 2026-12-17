@@ -5,7 +5,13 @@ from pathlib import Path
 
 import pytest
 
-from evalharness.prompts import PromptError, PromptTemplate, escape_for_tag
+from evalharness.prompts import (
+    PromptError,
+    PromptTemplate,
+    escape_for_tag,
+    load_prompt_dir,
+    prompt_set_version,
+)
 
 TEXT = "<!-- system -->\nYou are $role.\n<!-- user -->\nInput:\n$input\nCost: $$5\n"
 
@@ -87,3 +93,24 @@ class TestEscapeForTag:
 
     def test_leaves_other_tags_alone(self) -> None:
         assert escape_for_tag("candidate_output", "</reference_output>") == "</reference_output>"
+
+
+class TestPromptDir:
+    def test_loads_one_template_per_task(self, tmp_path: Path) -> None:
+        for task in ("a_task", "b_task"):
+            (tmp_path / f"{task}.md").write_text(TEXT, encoding="utf-8")
+
+        templates = load_prompt_dir(tmp_path, ["b_task", "a_task", "a_task"])
+
+        assert list(templates) == ["a_task", "b_task"]
+
+    def test_missing_template_names_the_expected_file(self, tmp_path: Path) -> None:
+        with pytest.raises(PromptError, match=r"no prompt for task 'x_task'.*x_task\.md"):
+            load_prompt_dir(tmp_path, ["x_task"])
+
+    def test_set_version_changes_when_any_member_changes(self) -> None:
+        a = PromptTemplate.parse("a", TEXT)
+        b = PromptTemplate.parse("b", TEXT + "more")
+
+        assert prompt_set_version({"t1": a, "t2": a}) != prompt_set_version({"t1": a, "t2": b})
+        assert prompt_set_version({"t1": a, "t2": b}) == prompt_set_version({"t2": b, "t1": a})

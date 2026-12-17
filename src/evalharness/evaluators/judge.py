@@ -23,7 +23,7 @@ from typing import Any, Literal
 
 from pydantic import Field, JsonValue, ValidationError
 
-from evalharness.evaluators._output import summarise, validated_output, validation_messages
+from evalharness.evaluators._output import summarise, validated_output
 from evalharness.evaluators.base import EvaluatorError
 from evalharness.jsonutil import canonical_json, inline_schema_refs, parse_output
 from evalharness.prompts import PromptTemplate, escape_for_tag
@@ -37,6 +37,7 @@ from evalharness.schemas import (
     Score,
     StrictModel,
     TargetConfig,
+    validation_messages,
 )
 from evalharness.tasks import TaskRegistry
 
@@ -80,6 +81,7 @@ class RubricJudge:
         prompt: PromptTemplate | None = None,
         temperature: float | None = None,
         max_output_tokens: int | None = None,
+        seed: int | None = None,
         sleep: Sleep = asyncio.sleep,
         rng: random.Random | None = None,
     ) -> None:
@@ -89,6 +91,7 @@ class RubricJudge:
         self._prompt = prompt or PromptTemplate.packaged(RUBRIC_PROMPT)
         self._temperature = temperature
         self._max_output_tokens = max_output_tokens
+        self._seed = seed
         self._sleep = sleep
         self._rng = rng
 
@@ -99,6 +102,8 @@ class RubricJudge:
             params["temperature"] = self._temperature
         if self._max_output_tokens is not None:
             params["max_output_tokens"] = self._max_output_tokens
+        if self._seed is not None:
+            params["seed"] = self._seed
         return TargetConfig(
             provider=self._provider.name,
             model=self._provider.model,
@@ -174,6 +179,7 @@ class RubricJudge:
             response_schema=VERDICT_SCHEMA,
             temperature=self._temperature,
             max_output_tokens=self._max_output_tokens,
+            seed=self._seed,
             metadata={"case_id": case.id, "role": self.name},
         )
 

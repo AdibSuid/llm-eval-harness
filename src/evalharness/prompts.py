@@ -12,6 +12,7 @@ every run record and a regression can be traced to the exact prompt text.
 import hashlib
 import re
 import string
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from importlib import resources
 from pathlib import Path
@@ -87,3 +88,20 @@ class PromptTemplate:
             string.Template(self.system).substitute(values),
             string.Template(self.user).substitute(values),
         )
+
+
+def load_prompt_dir(directory: Path, tasks: Iterable[str]) -> dict[str, PromptTemplate]:
+    """Load ``<task>.md`` from ``directory`` for each task."""
+    templates: dict[str, PromptTemplate] = {}
+    for task in sorted(set(tasks)):
+        path = directory / f"{task}.md"
+        if not path.is_file():
+            raise PromptError(f"no prompt for task {task!r}: expected {path}")
+        templates[task] = PromptTemplate.load(path)
+    return templates
+
+
+def prompt_set_version(templates: Mapping[str, PromptTemplate]) -> str:
+    """One version for a set of per-task prompts: changes if any of them changes."""
+    lines = "".join(f"{task}:{templates[task].version}\n" for task in sorted(templates))
+    return hashlib.sha256(lines.encode("utf-8")).hexdigest()[:12]

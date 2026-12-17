@@ -35,16 +35,16 @@ class PriceTable:
 
     @classmethod
     def load(cls, path: Path) -> "PriceTable":
-        return cls._from_toml(path.read_text(encoding="utf-8"))
+        return cls.load_text(path.read_text(encoding="utf-8"))
 
     @classmethod
     def default(cls) -> "PriceTable":
-        return cls._from_toml(
+        return cls.load_text(
             resources.files("evalharness").joinpath("pricing.toml").read_text(encoding="utf-8")
         )
 
     @classmethod
-    def _from_toml(cls, text: str) -> "PriceTable":
+    def load_text(cls, text: str) -> "PriceTable":
         entries = tomllib.loads(text).get("price", [])
         return cls(ModelPrice.model_validate(entry) for entry in entries)
 

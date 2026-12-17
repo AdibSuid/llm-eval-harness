@@ -202,16 +202,18 @@ class TestPrompt:
     async def test_sampling_settings_reach_the_request_and_the_recorded_config(self) -> None:
         provider = MockProvider(mock_rubric_responder())
         configured = RubricJudge(
-            provider, REGISTRY, retry=FAST_RETRY, temperature=0.0, max_output_tokens=2048
+            provider, REGISTRY, retry=FAST_RETRY, temperature=0.0, max_output_tokens=2048, seed=7
         )
 
         await configured.evaluate(CASE, result_for(CASE))
 
-        assert (provider.calls[0].temperature, provider.calls[0].max_output_tokens) == (0.0, 2048)
+        request = provider.calls[0]
+        assert (request.temperature, request.max_output_tokens, request.seed) == (0.0, 2048, 7)
         assert configured.config.params == {
             "max_attempts": 3,
             "temperature": 0.0,
             "max_output_tokens": 2048,
+            "seed": 7,
         }
 
 

@@ -6,9 +6,9 @@ counted in the run's status counts, and scoring them again would double-count.
 
 from pydantic import JsonValue, ValidationError
 
-from evalharness.evaluators._output import summarise, validated_output, validation_messages
+from evalharness.evaluators._output import summarise, validated_output
 from evalharness.jsonutil import parse_output
-from evalharness.schemas import EvalCase, EvalResult, Score
+from evalharness.schemas import EvalCase, EvalResult, Score, validation_messages
 from evalharness.tasks import TaskRegistry
 
 

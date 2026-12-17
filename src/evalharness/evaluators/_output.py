@@ -30,13 +30,6 @@ def validated_output(registry: TaskRegistry, case: EvalCase, raw: str | None) ->
         return None
 
 
-def validation_messages(exc: ValidationError) -> list[str]:
-    return [
-        f"{'.'.join(str(p) for p in err['loc']) or '(root)'}: {err['msg']}"
-        for err in exc.errors(include_url=False)
-    ]
-
-
 def summarise(messages: list[str]) -> str:
     shown = "; ".join(messages[:_MAX_REASONS])
     hidden = len(messages) - _MAX_REASONS
