@@ -10,12 +10,14 @@ every run record and a regression can be traced to the exact prompt text.
 """
 
 import hashlib
+import json
 import re
 import string
-from collections.abc import Iterable, Mapping
+from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from importlib import resources
 from pathlib import Path
+from typing import Any
 
 _SECTIONS = re.compile(
     r"\A\s*<!--\s*system\s*-->[ \t]*\n(?P<system>.*?)\n"
@@ -105,3 +107,30 @@ def prompt_set_version(templates: Mapping[str, PromptTemplate]) -> str:
     """One version for a set of per-task prompts: changes if any of them changes."""
     lines = "".join(f"{task}:{templates[task].version}\n" for task in sorted(templates))
     return hashlib.sha256(lines.encode("utf-8")).hexdigest()[:12]
+
+
+def json_block(value: Any, tags: Iterable[str]) -> str:
+    """Pretty JSON for a delimited prompt block, with closing ``tags`` neutralised."""
+    text = json.dumps(value, indent=2, ensure_ascii=False)
+    for tag in tags:
+        text = escape_for_tag(tag, text)
+    return text
+
+
+def read_json_block(text: str, tag: str) -> Any:
+    """Parse the JSON inside ``<tag>...</tag>`` (as written by :func:`json_block`), or None."""
+    match = re.search(rf"<{tag}>\n(.*?)\n</{tag}>", text, re.DOTALL)
+    try:
+        return json.loads(match.group(1)) if match else None
+    except json.JSONDecodeError:
+        return None
+
+
+def criteria_block(criteria: Sequence[str], tags: Iterable[str]) -> str:
+    """Numbered ``<criterion id="n">`` lines; ids are 1-based."""
+    lines = []
+    for i, criterion in enumerate(criteria, start=1):
+        for tag in tags:
+            criterion = escape_for_tag(tag, criterion)
+        lines.append(f'<criterion id="{i}">{criterion}</criterion>')
+    return "\n".join(lines) or "(none provided)"

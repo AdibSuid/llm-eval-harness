@@ -70,6 +70,12 @@ class SamplingParams:
 
 
 @dataclass(frozen=True, slots=True)
+class LoadedRun:
+    summary: RunSummary
+    results: list[EvalResult]
+
+
+@dataclass(frozen=True, slots=True)
 class RunArtifacts:
     run_dir: Path
     results: list[EvalResult]
@@ -378,3 +384,13 @@ async def run_from_config(
     )
     run_dir = write_run(loaded.out_dir, results, summary, config.model_dump(mode="json"))
     return RunArtifacts(run_dir, results, summary)
+
+
+def load_run(run_dir: Path) -> LoadedRun:
+    """Read a run written by :func:`write_run`. A run without ``summary.json`` is incomplete."""
+    summary = RunSummary.model_validate_json((run_dir / "summary.json").read_text(encoding="utf-8"))
+    lines = (run_dir / "results.jsonl").read_text(encoding="utf-8").splitlines()
+    results = [EvalResult.model_validate_json(line) for line in lines if line.strip()]
+    if foreign := sorted({r.run_id for r in results} - {summary.run_id}):
+        raise ValueError(f"{run_dir}: results.jsonl holds results from other runs: {foreign}")
+    return LoadedRun(summary=summary, results=results)

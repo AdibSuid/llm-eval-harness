@@ -26,7 +26,7 @@ from pydantic import Field, JsonValue, ValidationError
 from evalharness.evaluators._output import summarise, validated_output
 from evalharness.evaluators.base import EvaluatorError
 from evalharness.jsonutil import canonical_json, inline_schema_refs, parse_output
-from evalharness.prompts import PromptTemplate, escape_for_tag
+from evalharness.prompts import PromptTemplate, criteria_block, json_block, read_json_block
 from evalharness.providers.base import GenerationRequest, Provider
 from evalharness.providers.mock import Responder
 from evalharness.providers.retry import ProviderCallError, RetryPolicy, Sleep, call_with_retries
@@ -57,16 +57,6 @@ class RubricVerdicts(StrictModel):
 
 
 VERDICT_SCHEMA: dict[str, JsonValue] = inline_schema_refs(RubricVerdicts.model_json_schema())
-
-
-def _escape(text: str) -> str:
-    for tag in _TAGS:
-        text = escape_for_tag(tag, text)
-    return text
-
-
-def _json_block(value: Any) -> str:
-    return _escape(json.dumps(value, indent=2, ensure_ascii=False))
 
 
 class RubricJudge:
@@ -159,19 +149,17 @@ class RubricJudge:
         )
 
     def _request(self, case: EvalCase, candidate: dict[str, Any]) -> GenerationRequest:
-        criteria = "\n".join(
-            f'<criterion id="{i}">{_escape(text)}</criterion>'
-            for i, text in enumerate(case.criteria, start=1)
-        )
         reference = (
-            NO_REFERENCE if case.reference_output is None else _json_block(case.reference_output)
+            NO_REFERENCE
+            if case.reference_output is None
+            else json_block(case.reference_output, _TAGS)
         )
         system, user = self._prompt.render(
             task=case.task,
-            task_input=_json_block(case.input),
+            task_input=json_block(case.input, _TAGS),
             reference_output=reference,
-            candidate_output=_json_block(candidate),
-            criteria=criteria,
+            candidate_output=json_block(candidate, _TAGS),
+            criteria=criteria_block(case.criteria, _TAGS),
         )
         return GenerationRequest(
             system=system,
@@ -202,14 +190,6 @@ def _parse_verdicts(text: str, n_criteria: int) -> list[CriterionVerdict]:
     return sorted(verdicts, key=lambda v: v.criterion_id)
 
 
-def _block_json(user: str, tag: str) -> Any:
-    match = re.search(rf"<{tag}>\n(.*?)\n</{tag}>", user, re.DOTALL)
-    try:
-        return json.loads(match.group(1)) if match else None
-    except json.JSONDecodeError:
-        return None
-
-
 def mock_rubric_responder() -> Responder:
     """Offline stand-in for a judge model, for CI and pipeline self-tests.
 
@@ -219,8 +199,8 @@ def mock_rubric_responder() -> Responder:
     """
 
     def respond(request: GenerationRequest) -> str:
-        reference = _block_json(request.user, "reference_output")
-        candidate = _block_json(request.user, "candidate_output")
+        reference = read_json_block(request.user, "reference_output")
+        candidate = read_json_block(request.user, "candidate_output")
         same = reference is not None and canonical_json(reference) == canonical_json(candidate)
         reasoning = (
             "mock judge: candidate matches the reference"
