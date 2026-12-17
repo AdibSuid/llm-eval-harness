@@ -14,7 +14,7 @@ from evalharness.cli import app
 from evalharness.config import load_config
 from evalharness.pairwise import PairwiseReport, PairwiseSummary
 from evalharness.runner import load_run
-from evalharness.schemas import DatasetRef, RunSummary, StatusCounts, TargetConfig
+from evalharness.schemas import DatasetRef, RunSummary, StatusCounts, TargetConfig, TokenUsage
 
 REPO = Path(__file__).resolve().parents[1]
 MOCK = REPO / "configs" / "secondbrain.mock.toml"
@@ -69,6 +69,8 @@ class TestRun:
         assert f"run {run_dir.name}" in result.stdout
         assert "ok 20 · error 0 · timeout 0" in result.stdout
         assert "schema-validity" in result.stdout
+        assert "cost      target n/a · judge n/a · total n/a" in result.stdout
+        assert "judge " in result.stdout
         assert "pipeline self-test, not a benchmark" in result.stdout
 
     def test_json_output_is_the_summary(self, tmp_path: Path, no_env_file: list[str]) -> None:
@@ -365,6 +367,7 @@ class TestRendering:
             dataset=self.DATASET_REF,
             target=self.LIVE,
             counts=StatusCounts(error=1),
+            target_cost_usd=0.0123,
             total_cost_usd=0.0123,
         )
 
@@ -372,9 +375,36 @@ class TestRendering:
 
         assert "schema_mode json_schema" in text
         assert "ok 0 · error 1 · timeout 0" in text
-        assert "$0.0123" in text
-        for absent in ("judge ", "latency", "tokens", "self-test"):
+        assert "cost      target $0.0123 · judge none · total $0.0123" in text
+        assert "lower bound" in text
+        for absent in ("\njudge ", "\nlatency", "\ntokens ", "self-test"):
             assert absent not in text
+
+    @pytest.mark.parametrize(
+        ("judge", "expected"),
+        [
+            (None, "tokens    target 1,000 in / 200 out (provider)\n"),
+            (
+                TargetConfig(provider="gemini", model="gemini-4-neon"),
+                "tokens    target 1,000 in / 200 out (provider) · judge n/a\n",
+            ),
+        ],
+        ids=["no-judge", "judge-never-called"],
+    )
+    def test_token_line(self, judge: TargetConfig | None, expected: str) -> None:
+        summary = RunSummary(
+            run_id="r",
+            created_at=dt.datetime(2027, 1, 1, tzinfo=dt.UTC),
+            harness_version="0.1.0",
+            dataset=self.DATASET_REF,
+            target=self.LIVE,
+            judge=judge,
+            counts=StatusCounts(ok=1),
+            target_usage=TokenUsage(input_tokens=1_000, output_tokens=200),
+            judge_cost_usd=None if judge is None else 0.0,
+        )
+
+        assert expected in cli._render_summary(summary, Path("runs/r"))
 
     def test_pairwise_without_decisive_cases(self) -> None:
         summary = PairwiseSummary(

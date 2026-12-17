@@ -29,7 +29,7 @@ from evalharness.pairwise import (
 )
 from evalharness.prompts import PromptError
 from evalharness.runner import LoadedRun, load_run, run_from_config
-from evalharness.schemas import RunSummary
+from evalharness.schemas import RunSummary, TokenUsage
 from evalharness.tasks import default_registry
 
 app = typer.Typer(
@@ -168,6 +168,16 @@ def _config_or_exit(path: Path) -> LoadedConfig:
         _usage_error(str(exc))
 
 
+def _money(value: float | None) -> str:
+    return "n/a" if value is None else f"${value:.4f}"
+
+
+def _usage_text(usage: TokenUsage | None) -> str:
+    if usage is None:
+        return "n/a"
+    return f"{usage.input_tokens:,} in / {usage.output_tokens:,} out ({usage.source})"
+
+
 def _render_summary(summary: RunSummary, run_dir: Path) -> str:
     target, ds, counts = summary.target, summary.dataset, summary.counts
     lines = [
@@ -188,19 +198,19 @@ def _render_summary(summary: RunSummary, run_dir: Path) -> str:
         lines.append(
             f"latency   p50 {summary.latency_ms_p50:.1f} ms · p95 {summary.latency_ms_p95:.1f} ms"
         )
-    if summary.total_usage is not None:
-        usage = summary.total_usage
-        lines.append(
-            f"tokens    {usage.input_tokens:,} in / {usage.output_tokens:,} out ({usage.source})"
-        )
-    cost = summary.total_cost_usd
+    if summary.target_usage is not None or summary.judge_usage is not None:
+        tokens = f"tokens    target {_usage_text(summary.target_usage)}"
+        if summary.judge is not None:
+            tokens += f" · judge {_usage_text(summary.judge_usage)}"
+        lines.append(tokens)
+    judge_cost = "none" if summary.judge is None else _money(summary.judge_cost_usd)
     lines.append(
-        "cost      "
-        + (
-            "n/a (needs provider-reported usage for a priced model)"
-            if cost is None
-            else f"${cost:.4f}"
-        )
+        f"cost      target {_money(summary.target_cost_usd)} · judge {judge_cost} "
+        f"· total {_money(summary.total_cost_usd)}"
+    )
+    lines.append(
+        "          list prices; a lower bound (failed attempts report no usage); "
+        "n/a = unpriced model or estimated tokens"
     )
     lines.append(f"{'evaluator':<18}{'scored':>7}{'errors':>8}{'mean':>8}{'pass':>9}")
     for agg in summary.aggregates:

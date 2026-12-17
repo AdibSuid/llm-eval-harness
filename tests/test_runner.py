@@ -11,7 +11,12 @@ import pytest
 
 from evalharness.config import load_config
 from evalharness.dataset import load_dataset
-from evalharness.evaluators import Evaluator, EvaluatorError, SchemaValidity
+from evalharness.evaluators import (
+    Evaluator,
+    EvaluatorError,
+    SchemaValidity,
+    mock_rubric_responder,
+)
 from evalharness.pricing import PriceTable
 from evalharness.prompts import PromptError, PromptTemplate, load_prompt_dir
 from evalharness.providers.base import (
@@ -249,7 +254,12 @@ TARGET = TargetConfig(provider="mock", model="mock")
 
 
 class TestSummarize:
-    def summary(self, results: list[EvalResult], evaluators: Sequence[str] = ()) -> RunSummary:
+    def summary(
+        self,
+        results: list[EvalResult],
+        evaluators: Sequence[str] = (),
+        judge: TargetConfig | None = None,
+    ) -> RunSummary:
         ref = DatasetRef(name="d", sha256="0" * 64, n_cases=len(results))
         return summarize(
             results,
@@ -257,6 +267,7 @@ class TestSummarize:
             created_at=NOW,
             dataset=ref,
             target=TARGET,
+            judge=judge,
             evaluator_names=evaluators,
         )
 
@@ -279,18 +290,21 @@ class TestSummarize:
     def test_cost_total_requires_every_ok_result_to_have_a_cost(self) -> None:
         priced = [result("a", cost_usd=0.25), result("b", cost_usd=0.5), result("c", "error")]
 
-        assert self.summary(priced).total_cost_usd == pytest.approx(0.75)
-        assert self.summary([*priced, result("d")]).total_cost_usd is None
-        assert self.summary([result("e", "error")]).total_cost_usd is None
+        assert self.summary(priced).target_cost_usd == pytest.approx(0.75)
+        assert self.summary(priced).total_cost_usd == pytest.approx(0.75)  # no judge
+        assert self.summary([*priced, result("d")]).target_cost_usd is None
+        assert self.summary([result("e", "error")]).target_cost_usd is None
 
     def test_usage_total_is_marked_estimated_if_any_part_is(self) -> None:
         provider = TokenUsage(input_tokens=10, output_tokens=5)
         estimated = TokenUsage(input_tokens=1, output_tokens=1, source="estimated")
 
-        assert self.summary([result("a", usage=provider)]).total_usage == provider
+        assert self.summary([result("a", usage=provider)]).target_usage == provider
         mixed = self.summary([result("a", usage=provider), result("b", usage=estimated)])
-        assert mixed.total_usage == TokenUsage(input_tokens=11, output_tokens=6, source="estimated")
-        assert self.summary([result("a")]).total_usage is None
+        assert mixed.target_usage == TokenUsage(
+            input_tokens=11, output_tokens=6, source="estimated"
+        )
+        assert self.summary([result("a")]).target_usage is None
 
     def test_aggregates_per_configured_evaluator(self) -> None:
         def s(value: float, passed: bool | None) -> Score:
@@ -315,6 +329,63 @@ class TestSummarize:
             None,
             None,
         )
+
+
+JUDGE = TargetConfig(provider="gemini", model="gemini-4-neon")
+JUDGE_USAGE = TokenUsage(input_tokens=1_000, output_tokens=200)
+
+
+def judged(case_id: str, cost: float | None) -> EvalResult:
+    usage = (
+        JUDGE_USAGE if cost is not None else JUDGE_USAGE.model_copy(update={"source": "estimated"})
+    )
+    scores = [
+        Score(evaluator="schema-validity", value=1.0, passed=True),
+        Score(evaluator="rubric-judge", value=1.0, passed=True, usage=usage, cost_usd=cost),
+    ]
+    return result(case_id, scores=scores, cost_usd=0.01)
+
+
+class TestCostSplit:
+    NAMES = ("schema-validity", "rubric-judge")
+
+    def test_judge_cost_is_summed_from_model_scores_and_added_to_target(self) -> None:
+        summary = TestSummarize().summary(
+            [judged("a", 0.002), judged("b", 0.003)], self.NAMES, judge=JUDGE
+        )
+
+        assert summary.target_cost_usd == pytest.approx(0.02)
+        assert summary.judge_cost_usd == pytest.approx(0.005)
+        assert summary.total_cost_usd == pytest.approx(0.025)
+        assert summary.judge_usage == TokenUsage(input_tokens=2_000, output_tokens=400)
+        validity, judge = summary.aggregates
+        assert (validity.usage, validity.cost_usd) == (None, None)  # makes no model calls
+        assert judge.usage == TokenUsage(input_tokens=2_000, output_tokens=400)
+        assert judge.cost_usd == pytest.approx(0.005)
+
+    def test_one_unpriced_judge_call_makes_judge_and_total_cost_unknown(self) -> None:
+        summary = TestSummarize().summary(
+            [judged("a", 0.002), judged("b", None)], self.NAMES, judge=JUDGE
+        )
+
+        assert summary.target_cost_usd == pytest.approx(0.02)
+        assert (summary.judge_cost_usd, summary.total_cost_usd) == (None, None)
+        assert summary.judge_usage is not None
+        assert summary.judge_usage.source == "estimated"
+        assert summary.aggregates[1].cost_usd is None
+
+    def test_judge_that_was_never_called_costs_nothing(self) -> None:
+        summary = TestSummarize().summary(
+            [result("a", "error"), result("b", cost_usd=0.01)], self.NAMES, judge=JUDGE
+        )
+
+        assert (summary.judge_cost_usd, summary.judge_usage) == (0.0, None)
+        assert summary.total_cost_usd == pytest.approx(0.01)
+
+    def test_without_a_judge_total_is_target_cost(self) -> None:
+        summary = TestSummarize().summary([result("a", cost_usd=0.01)], self.NAMES)
+
+        assert (summary.judge_cost_usd, summary.total_cost_usd) == (None, 0.01)
 
 
 class TestArtifacts:
@@ -398,7 +469,15 @@ class TestRunFromConfig:
         assert summary.target.prompt_version is not None
         assert summary.judge is not None
         assert summary.judge.model == "mock-judge"
-        assert summary.total_cost_usd is None  # estimated mock tokens are never priced
+        assert summary.schema_version == 2
+        # estimated mock tokens are never priced: every cost is unknown, never $0
+        assert (summary.target_cost_usd, summary.judge_cost_usd, summary.total_cost_usd) == (
+            None,
+            None,
+            None,
+        )
+        assert summary.judge_usage is not None
+        assert summary.judge_usage.source == "estimated"
         by_name = {a.evaluator: a for a in summary.aggregates}
         assert list(by_name) == [
             "schema-validity",
@@ -453,6 +532,43 @@ class TestRunFromConfig:
         validity = {a.evaluator: a for a in first.summary.aggregates}["schema-validity"]
         assert validity.mean is not None
         assert 0.0 < validity.mean < 1.0
+
+    async def test_live_judge_is_priced_from_the_price_table(self, tmp_path: Path) -> None:
+        def judge_endpoint(request: httpx.Request) -> httpx.Response:
+            body = json.loads(request.content)
+            user = body["messages"][-1]["content"]
+            verdicts = mock_rubric_responder()(GenerationRequest(system="", user=user))
+            return httpx.Response(
+                200,
+                json={
+                    "model": "judge-m",
+                    "choices": [{"message": {"content": verdicts}, "finish_reason": "stop"}],
+                    "usage": {"prompt_tokens": 1_000, "completion_tokens": 100},
+                },
+            )
+
+        path = config_file(tmp_path)
+        path.write_text(
+            path.read_text().replace(
+                'provider = "mock"\nmodel = "mock-judge"',
+                'provider = "openai-compat"\nmodel = "judge-m"',
+            )
+        )
+        prices = PriceTable.load_text(
+            '[[price]]\nprovider = "openai-compat"\nmodel = "judge-m"\ninput_usd_per_mtok = 2.0\n'
+            'output_usd_per_mtok = 10.0\nsource = "test"\nas_of = 2026-12-17\n'
+        )
+
+        async with httpx.AsyncClient(transport=httpx.MockTransport(judge_endpoint)) as client:
+            artifacts = await run_from_config(
+                load_config(path), env={}, now=NOW, token="j", prices=prices, http_client=client
+            )
+
+        summary = artifacts.summary
+        assert summary.judge_usage == TokenUsage(input_tokens=20_000, output_tokens=2_000)
+        assert summary.judge_cost_usd == pytest.approx(20 * (1_000 * 2.0 + 100 * 10.0) / 1e6)
+        assert summary.target_cost_usd is None  # mock target: estimated tokens, never priced
+        assert summary.total_cost_usd is None
 
     async def test_artifacts_contain_no_secret_values(self, tmp_path: Path) -> None:
         secret = "sk-live-SHOULD-NEVER-BE-WRITTEN"

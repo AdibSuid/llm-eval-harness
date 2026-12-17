@@ -26,6 +26,7 @@ from pydantic import Field, JsonValue, ValidationError
 from evalharness.evaluators._output import summarise, validated_output
 from evalharness.evaluators.base import EvaluatorError
 from evalharness.jsonutil import canonical_json, inline_schema_refs, parse_output
+from evalharness.pricing import PriceTable
 from evalharness.prompts import PromptTemplate, criteria_block, json_block, read_json_block
 from evalharness.providers.base import GenerationRequest, Provider
 from evalharness.providers.mock import Responder
@@ -72,6 +73,7 @@ class RubricJudge:
         temperature: float | None = None,
         max_output_tokens: int | None = None,
         seed: int | None = None,
+        prices: PriceTable | None = None,
         sleep: Sleep = asyncio.sleep,
         rng: random.Random | None = None,
     ) -> None:
@@ -82,6 +84,7 @@ class RubricJudge:
         self._temperature = temperature
         self._max_output_tokens = max_output_tokens
         self._seed = seed
+        self._prices = prices
         self._sleep = sleep
         self._rng = rng
 
@@ -138,14 +141,20 @@ class RubricJudge:
             "attempts": attempts,
             "judge_model": response.model,
             "judge_latency_ms": response.latency_ms,
-            "judge_usage": None if response.usage is None else response.usage.model_dump(),
         }
+        cost = (
+            None
+            if self._prices is None
+            else self._prices.cost_usd(self._provider.name, self._provider.model, response.usage)
+        )
         return Score(
             evaluator=self.name,
             value=n_passed / len(verdicts),
             passed=n_passed == len(verdicts),
             reason=f"{n_passed}/{len(verdicts)} criteria passed",
             details=details,
+            usage=response.usage,
+            cost_usd=cost,
         )
 
     def _request(self, case: EvalCase, candidate: dict[str, Any]) -> GenerationRequest:

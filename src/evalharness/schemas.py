@@ -5,6 +5,7 @@ fields. A typo in a golden dataset, or a run artifact written by a different
 harness version, fails loudly at the boundary instead of silently skewing scores.
 """
 
+import math
 from datetime import UTC, datetime
 from typing import Annotated, Literal, Self
 
@@ -95,6 +96,15 @@ class Score(StrictModel):
     passed: bool | None = None
     reason: str | None = None
     details: dict[str, JsonValue] = Field(default_factory=dict)
+    usage: TokenUsage | None = None
+    """Tokens spent producing this score (model-based evaluators only, e.g. a judge)."""
+    cost_usd: FiniteNonNegFloat | None = None
+    """List-price cost of those tokens; None if unknown (unpriced model, estimated usage)."""
+
+    @model_validator(mode="after")
+    def _check_cost(self) -> Self:
+        _check_cost_has_usage(self.cost_usd, self.usage)
+        return self
 
 
 class EvalResult(StrictModel):
@@ -159,9 +169,13 @@ class EvaluatorAggregate(StrictModel):
     n_errors: NonNegativeInt = 0
     mean: UnitFloat | None = None
     pass_rate: UnitFloat | None = None
+    usage: TokenUsage | None = None
+    """Tokens this evaluator spent; None if it makes no model calls."""
+    cost_usd: FiniteNonNegFloat | None = None
 
     @model_validator(mode="after")
     def _check_consistency(self) -> Self:
+        _check_cost_has_usage(self.cost_usd, self.usage)
         if self.n_scored == 0 and (self.mean is not None or self.pass_rate is not None):
             raise ValueError("mean and pass_rate must be null when n_scored is 0")
         if self.n_scored > 0 and self.mean is None:
@@ -172,7 +186,8 @@ class EvaluatorAggregate(StrictModel):
 class RunSummary(StrictModel):
     """Aggregate, reproducible record of one evaluation run."""
 
-    schema_version: Literal[1] = 1
+    schema_version: Literal[2] = 2
+    """2: costs split into target, judge and total (v1 had a target-only "total")."""
     run_id: RunId
     created_at: AwareDatetime
     harness_version: NonBlankStr
@@ -183,8 +198,15 @@ class RunSummary(StrictModel):
     counts: StatusCounts
     latency_ms_p50: FiniteNonNegFloat | None = None
     latency_ms_p95: FiniteNonNegFloat | None = None
-    total_usage: TokenUsage | None = None
+    target_usage: TokenUsage | None = None
+    target_cost_usd: FiniteNonNegFloat | None = None
+    """None unless every successful target call was priced from provider-reported usage."""
+    judge_usage: TokenUsage | None = None
+    judge_cost_usd: FiniteNonNegFloat | None = None
+    """Model-based evaluators (the judge). None without a judge, or if any call is unpriced."""
     total_cost_usd: FiniteNonNegFloat | None = None
+    """target + judge. None if either part is unknown. All costs are lower bounds: APIs
+    report no usage for failed attempts."""
     aggregates: list[EvaluatorAggregate] = Field(default_factory=list)
 
     @field_validator("created_at")
@@ -209,7 +231,29 @@ class RunSummary(StrictModel):
         p50, p95 = self.latency_ms_p50, self.latency_ms_p95
         if p50 is not None and p95 is not None and p50 > p95:
             raise ValueError(f"latency_ms_p50 ({p50}) must not exceed latency_ms_p95 ({p95})")
+        self._check_costs()
         return self
+
+    def _check_costs(self) -> None:
+        if self.judge is None and self.judge_cost_usd is not None:
+            raise ValueError("judge_cost_usd is set but no judge is configured")
+        if self.total_cost_usd is None:
+            return
+        if self.target_cost_usd is None:
+            raise ValueError("total_cost_usd needs target_cost_usd")
+        if self.judge is not None and self.judge_cost_usd is None:
+            raise ValueError("total_cost_usd needs judge_cost_usd when a judge is configured")
+        expected = self.target_cost_usd + (self.judge_cost_usd or 0.0)
+        if not math.isclose(self.total_cost_usd, expected, rel_tol=1e-9, abs_tol=1e-12):
+            raise ValueError(
+                f"total_cost_usd ({self.total_cost_usd}) must equal target_cost_usd + "
+                f"judge_cost_usd ({expected})"
+            )
+
+
+def _check_cost_has_usage(cost_usd: float | None, usage: TokenUsage | None) -> None:
+    if cost_usd is not None and usage is None:
+        raise ValueError("cost_usd needs usage: a cost is only ever derived from token counts")
 
 
 def _reject_duplicate_evaluators(names: list[str]) -> None:
