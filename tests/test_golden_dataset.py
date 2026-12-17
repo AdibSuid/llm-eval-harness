@@ -6,10 +6,7 @@ check each reference output against its *own input*, so a wrong golden answer
 instead of silently becoming the bar every model is graded against.
 """
 
-import datetime as dt
-from collections import defaultdict
 from pathlib import Path
-from zoneinfo import ZoneInfo
 
 import pytest
 
@@ -22,7 +19,7 @@ from evalharness.tasks.secondbrain import (
     DailyPlan,
     DailyPlanInput,
     EmailReplyDraft,
-    FixedEvent,
+    plan_problems,
 )
 
 GOLDEN = Path(__file__).resolve().parents[1] / "datasets" / "secondbrain"
@@ -96,74 +93,3 @@ def test_daily_plan_reference_is_consistent_with_its_input(case: EvalCase) -> No
     assert isinstance(out, DailyPlan)
 
     assert plan_problems(inp, out) == []
-
-
-# --- helpers -------------------------------------------------------------------
-
-Window = tuple[str, str, dt.time, dt.time]  # title, kind, start, end (plan-local)
-
-
-def _minutes(t: dt.time) -> int:
-    return t.hour * 60 + t.minute
-
-
-def _local_window(inp: DailyPlanInput, ev: FixedEvent) -> Window:
-    if ev.timezone is None:
-        return ev.title, ev.kind, ev.start, ev.end
-    src, dst = ZoneInfo(ev.timezone), ZoneInfo(inp.timezone)
-
-    def convert(t: dt.time) -> dt.time:
-        return dt.datetime.combine(inp.date, t, tzinfo=src).astimezone(dst).time()
-
-    return ev.title, ev.kind, convert(ev.start), convert(ev.end)
-
-
-def _overlap(a: Window, b: Window) -> bool:
-    return a[2] < b[3] and b[2] < a[3]
-
-
-def plan_problems(inp: DailyPlanInput, out: DailyPlan) -> list[str]:
-    problems: list[str] = []
-    if out.date != inp.date:
-        problems.append(f"plan date {out.date} != input date {inp.date}")
-
-    tasks = {t.id: t for t in inp.tasks}
-    events = [_local_window(inp, ev) for ev in inp.fixed_events]
-    placed = {(b.title, b.kind, b.start, b.end) for b in out.blocks if b.kind != "focus"}
-
-    for window in placed:
-        if window not in events:
-            problems.append(f"block {window} does not match any fixed event")
-    for ev in events:
-        clashes = any(_overlap(ev, other) for other in events if other is not ev)
-        if not clashes and ev not in placed:
-            problems.append(f"fixed event {ev[0]!r} is missing or at the wrong time")
-
-    minutes: dict[str, int] = defaultdict(int)
-    last_end: dict[str, dt.time] = {}
-    for b in out.blocks:
-        if b.kind != "focus" or b.task_id is None:
-            continue
-        if b.task_id not in tasks:
-            problems.append(f"block references unknown task {b.task_id!r}")
-            continue
-        if b.start < inp.work_start or b.end > inp.work_end:
-            problems.append(f"focus block {b.start}-{b.end} is outside working hours")
-        minutes[b.task_id] += _minutes(b.end) - _minutes(b.start)
-        last_end[b.task_id] = max(b.end, last_end.get(b.task_id, b.end))
-
-    for task_id, task in tasks.items():
-        if task_id in out.unscheduled:
-            continue
-        if minutes[task_id] != task.estimate_minutes:
-            problems.append(
-                f"{task_id}: scheduled {minutes[task_id]} of {task.estimate_minutes} minutes"
-            )
-        if task.due_by is not None and task_id in last_end and last_end[task_id] > task.due_by:
-            problems.append(f"{task_id}: finishes {last_end[task_id]} after due_by {task.due_by}")
-
-    if unknown := sorted(set(out.unscheduled) - tasks.keys()):
-        problems.append(f"unscheduled lists unknown tasks {unknown}")
-    if out.unscheduled and out.notes is None:
-        problems.append("unscheduled tasks must be explained in notes")
-    return problems

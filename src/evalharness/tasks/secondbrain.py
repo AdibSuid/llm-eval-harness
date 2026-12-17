@@ -7,12 +7,14 @@ input (all tasks scheduled, deadlines met) is a semantic check for evaluators.
 
 import datetime as dt
 import itertools
+from collections import defaultdict
 from typing import Annotated, Literal, Self
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from pydantic import (
     AfterValidator,
     AwareDatetime,
+    BaseModel,
     Field,
     PositiveInt,
     field_validator,
@@ -195,12 +197,113 @@ class DailyPlan(StrictModel):
         return self
 
 
+# --- semantic constraints (output vs its own input) ---------------------------------
+
+
+def checklist_problems(inp: ChecklistExtractionInput, out: ChecklistExtraction) -> list[str]:
+    n_pages = len(inp.pages)
+    return [
+        f"item {i} cites page {item.source_page} but the document has {n_pages} page(s)"
+        for i, item in enumerate(out.items, start=1)
+        if item.source_page is not None and item.source_page > n_pages
+    ]
+
+
+_Window = tuple[str, str, dt.time, dt.time]  # title, kind, start, end (plan-local)
+
+
+def _minutes(t: dt.time) -> int:
+    return t.hour * 60 + t.minute
+
+
+def _local_window(inp: DailyPlanInput, ev: FixedEvent) -> _Window:
+    if ev.timezone is None:
+        return ev.title, ev.kind, ev.start, ev.end
+    src, dst = ZoneInfo(ev.timezone), ZoneInfo(inp.timezone)
+
+    def convert(t: dt.time) -> dt.time:
+        return dt.datetime.combine(inp.date, t, tzinfo=src).astimezone(dst).time()
+
+    return ev.title, ev.kind, convert(ev.start), convert(ev.end)
+
+
+def _overlap(a: _Window, b: _Window) -> bool:
+    return a[2] < b[3] and b[2] < a[3]
+
+
+def plan_problems(inp: DailyPlanInput, out: DailyPlan) -> list[str]:
+    """Check a plan against its input: date, fixed events (time-zone converted), working
+    hours, minutes per task, deadlines, and that dropped tasks are listed and explained.
+    Fixed events that clash with another fixed event may be omitted (one must give)."""
+    problems: list[str] = []
+    if out.date != inp.date:
+        problems.append(f"plan date {out.date} != input date {inp.date}")
+
+    tasks = {t.id: t for t in inp.tasks}
+    events = [_local_window(inp, ev) for ev in inp.fixed_events]
+    placed = {(b.title, b.kind, b.start, b.end) for b in out.blocks if b.kind != "focus"}
+
+    for window in sorted(placed, key=lambda w: w[2]):
+        if window not in events:
+            problems.append(
+                f"{window[1]} block {window[0]!r} {window[2]:%H:%M}-{window[3]:%H:%M} "
+                "does not match any fixed event"
+            )
+    for ev in events:
+        clashes = any(_overlap(ev, other) for other in events if other is not ev)
+        if not clashes and ev not in placed:
+            problems.append(f"fixed event {ev[0]!r} is missing or at the wrong time")
+
+    minutes: dict[str, int] = defaultdict(int)
+    last_end: dict[str, dt.time] = {}
+    for b in out.blocks:
+        if b.kind != "focus" or b.task_id is None:
+            continue
+        if b.task_id not in tasks:
+            problems.append(f"block references unknown task {b.task_id!r}")
+            continue
+        if b.start < inp.work_start or b.end > inp.work_end:
+            problems.append(f"focus block {b.start:%H:%M}-{b.end:%H:%M} is outside working hours")
+        minutes[b.task_id] += _minutes(b.end) - _minutes(b.start)
+        last_end[b.task_id] = max(b.end, last_end.get(b.task_id, b.end))
+
+    for task_id, task in tasks.items():
+        if task_id in out.unscheduled:
+            continue
+        if minutes[task_id] != task.estimate_minutes:
+            problems.append(
+                f"{task_id}: scheduled {minutes[task_id]} of {task.estimate_minutes} minutes"
+            )
+        due, end = task.due_by, last_end.get(task_id)
+        if due is not None and end is not None and end > due:
+            problems.append(f"{task_id}: finishes {end:%H:%M} after due_by {due:%H:%M}")
+
+    if unknown := sorted(set(out.unscheduled) - tasks.keys()):
+        problems.append(f"unscheduled lists unknown tasks {unknown}")
+    if out.unscheduled and out.notes is None:
+        problems.append("unscheduled tasks must be explained in notes")
+    return problems
+
+
+def _check_checklist(inp: BaseModel, out: BaseModel) -> list[str]:
+    if not isinstance(inp, ChecklistExtractionInput) or not isinstance(out, ChecklistExtraction):
+        raise TypeError("checklist constraints need ChecklistExtractionInput/ChecklistExtraction")
+    return checklist_problems(inp, out)
+
+
+def _check_plan(inp: BaseModel, out: BaseModel) -> list[str]:
+    if not isinstance(inp, DailyPlanInput) or not isinstance(out, DailyPlan):
+        raise TypeError("plan constraints need DailyPlanInput/DailyPlan")
+    return plan_problems(inp, out)
+
+
 SECONDBRAIN_TASKS: tuple[TaskSpec, ...] = (
     TaskSpec(
         name="pdf_checklist_extraction",
         description="Extract actionable checklist items from text extracted from a PDF.",
         input_model=ChecklistExtractionInput,
         output_model=ChecklistExtraction,
+        constraints=_check_checklist,
     ),
     TaskSpec(
         name="email_reply_draft",
@@ -213,5 +316,6 @@ SECONDBRAIN_TASKS: tuple[TaskSpec, ...] = (
         description="Schedule a day's tasks around fixed calendar events and working hours.",
         input_model=DailyPlanInput,
         output_model=DailyPlan,
+        constraints=_check_plan,
     ),
 )
