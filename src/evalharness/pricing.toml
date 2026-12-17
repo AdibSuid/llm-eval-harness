@@ -1,0 +1,36 @@
+# List prices, USD per 1M tokens, Gemini API Standard (paid) tier, text.
+#
+# Source: https://ai.google.dev/gemini-api/docs/pricing (redirects to
+# https://aistudio.google.com/docs/pricing), read 2026-12-17. Only prices quoted
+# verbatim from that page are listed; re-check before relying on cost figures.
+#
+# Known simplifications (estimates are conservative, i.e. may overstate cost):
+# - Output prices include thinking tokens, matching how the adapter counts them.
+# - Implicit context-cache discounts and Batch API pricing are not applied.
+
+[[price]]
+provider = "gemini"
+model = "gemini-4-hydrogen"
+input_usd_per_mtok = 1.50
+output_usd_per_mtok = 7.50
+source = "https://ai.google.dev/gemini-api/docs/pricing"
+as_of = 2026-12-17
+notes = "Standard tier; no prompt-length tiers listed; output includes thinking tokens."
+
+[[price]]
+provider = "gemini"
+model = "gemini-4-neon"
+input_usd_per_mtok = 3.00
+output_usd_per_mtok = 15.00
+source = "https://ai.google.dev/gemini-api/docs/pricing"
+as_of = 2026-12-17
+notes = "Standard tier; no prompt-length tiers listed; output includes thinking tokens."
+
+[[price]]
+provider = "gemini"
+model = "gemini-4-carbon"
+input_usd_per_mtok = 4.00
+output_usd_per_mtok = 20.00
+source = "https://ai.google.dev/gemini-api/docs/pricing"
+as_of = 2026-12-17
+notes = "Standard tier; no prompt-length tiers listed; output includes thinking tokens."

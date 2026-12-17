@@ -1,0 +1,47 @@
+# Live run against the Gemini API: SecondBrain's fast tier as the target, its
+# reasoning tier as the judge.
+#
+# Model codes and prices checked against Google's Gemini API model list and pricing
+# page on 2026-12-17 (see src/evalharness/pricing.toml). Requires GEMINI_API_KEY in a
+# local .env file (never committed) or the environment. Calls are billed.
+#
+#   uv run python scripts/run_eval.py              # uses this config
+#   uv run evalh run --config configs/secondbrain.gemini.toml
+
+[run]
+name = "secondbrain-gemini"
+dataset = "../datasets/secondbrain"
+prompts = "../prompts/secondbrain/v1"
+out_dir = "../runs"
+concurrency = 4
+case_timeout_s = 300
+
+[target]
+provider = "gemini"
+model = "gemini-4-hydrogen"
+api_key_env = "GEMINI_API_KEY"
+schema_mode = "json_schema"
+timeout_s = 120
+# temperature is deliberately unset: Google's docs say Gemini 4 models ignore it.
+# thinking_level is unset, so the model default applies (documented as "high").
+
+[target.retry]
+max_attempts = 3
+attempt_timeout_s = 120
+
+[judge]
+provider = "gemini"
+model = "gemini-4-neon"
+api_key_env = "GEMINI_API_KEY"
+schema_mode = "json_schema"
+timeout_s = 120
+
+[judge.retry]
+max_attempts = 3
+attempt_timeout_s = 120
+
+[evaluators]
+# Product thresholds, not measurements. Uncomment once SecondBrain's SLO and per-call
+# budget are agreed; until then these evaluators are off rather than guessed.
+# latency_slo_ms = 20000
+# cost_budget_usd = 0.01

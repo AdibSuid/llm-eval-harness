@@ -7,12 +7,16 @@ are validated against the output model at evaluation time.
 
 import json
 import re
-from collections.abc import Iterable, Mapping
+from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass
 
 from pydantic import BaseModel, JsonValue
 
 _TASK_NAME = re.compile(r"[a-z][a-z0-9_]{0,63}")
+
+
+Constraints = Callable[[BaseModel, BaseModel], list[str]]
+"""(validated input, validated output) -> human-readable problems; [] means all satisfied."""
 
 
 class UnknownTaskError(LookupError):
@@ -25,6 +29,8 @@ class TaskSpec:
     description: str
     input_model: type[BaseModel]
     output_model: type[BaseModel]
+    constraints: Constraints | None = None
+    """Semantic checks of an output against its own input, beyond schema validity."""
 
     def __post_init__(self) -> None:
         if not _TASK_NAME.fullmatch(self.name):

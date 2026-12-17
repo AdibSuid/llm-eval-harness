@@ -44,3 +44,28 @@ def write_jsonl(tmp_path: Path) -> JsonlWriter:
         return path
 
     return _write
+
+
+_LOCAL_HOSTS = {None, "localhost", "127.0.0.1", "::1"}
+
+
+@pytest.fixture(autouse=True)
+def _block_network(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Fail any test that tries to reach the network: the suite must run offline, without keys."""
+    import socket
+
+    real_connect = socket.socket.connect
+    real_getaddrinfo = socket.getaddrinfo
+
+    def guarded_connect(self: socket.socket, address: Any) -> None:
+        if self.family in (socket.AF_INET, socket.AF_INET6):
+            raise RuntimeError(f"network access attempted in tests: {address!r}")
+        real_connect(self, address)
+
+    def guarded_getaddrinfo(host: Any, *args: Any, **kwargs: Any) -> Any:
+        if host not in _LOCAL_HOSTS:
+            raise RuntimeError(f"DNS lookup attempted in tests: {host!r}")
+        return real_getaddrinfo(host, *args, **kwargs)
+
+    monkeypatch.setattr(socket.socket, "connect", guarded_connect)
+    monkeypatch.setattr(socket, "getaddrinfo", guarded_getaddrinfo)

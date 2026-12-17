@@ -143,7 +143,8 @@ class TestTokenUsage:
     def test_total_tokens_is_not_serialized(self) -> None:
         # A serialized field would break re-loading under extra="forbid".
         dumped = TokenUsage(input_tokens=10, output_tokens=5).model_dump()
-        assert dumped == {"input_tokens": 10, "output_tokens": 5}
+        assert "total_tokens" not in dumped
+        assert TokenUsage.model_validate(dumped).total_tokens == 15
 
     def test_rejects_negative_counts(self) -> None:
         with pytest.raises(ValidationError):
@@ -277,3 +278,61 @@ class TestDatasetRef:
     def test_rejects_non_hex_sha256(self) -> None:
         with pytest.raises(ValidationError, match="sha256"):
             DatasetRef(name="d", sha256="z" * 64, n_cases=1)
+
+
+class TestM2AdditiveFields:
+    """Optional fields added in M2. All default so M1-era payloads still load."""
+
+    def test_token_usage_source_defaults_to_provider(self) -> None:
+        assert TokenUsage(input_tokens=1, output_tokens=1).source == "provider"
+
+    def test_token_usage_accepts_estimated_source(self) -> None:
+        usage = TokenUsage(input_tokens=1, output_tokens=1, source="estimated")
+
+        assert usage.source == "estimated"
+
+    def test_token_usage_rejects_unknown_source(self) -> None:
+        with pytest.raises(ValidationError, match="source"):
+            TokenUsage.model_validate({"input_tokens": 1, "output_tokens": 1, "source": "guess"})
+
+    def test_score_details_default_empty_and_hold_json(self) -> None:
+        assert Score(evaluator="judge", value=1.0).details == {}
+        score = Score(evaluator="judge", value=0.5, details={"verdicts": [{"id": 1, "ok": True}]})
+        assert score.details["verdicts"] == [{"id": 1, "ok": True}]
+
+    def test_result_records_evaluator_errors(self) -> None:
+        result = EvalResult(
+            run_id="run-1",
+            case_id="c1",
+            status="ok",
+            evaluator_errors={"rubric-judge": "judge returned invalid JSON"},
+        )
+
+        assert result.evaluator_errors == {"rubric-judge": "judge returned invalid JSON"}
+
+    def test_result_rejects_evaluator_with_both_score_and_error(self) -> None:
+        with pytest.raises(ValidationError, match="both a score and an error"):
+            EvalResult(
+                run_id="run-1",
+                case_id="c1",
+                status="ok",
+                scores=[Score(evaluator="rubric-judge", value=1.0)],
+                evaluator_errors={"rubric-judge": "boom"},
+            )
+
+    def test_aggregate_n_errors_defaults_to_zero(self) -> None:
+        assert EvaluatorAggregate(evaluator="judge", n_scored=0).n_errors == 0
+
+    def test_summary_rejects_more_scored_plus_errored_than_cases(self) -> None:
+        agg = EvaluatorAggregate(evaluator="judge", n_scored=2, n_errors=2, mean=1.0)
+
+        with pytest.raises(ValidationError, match="n_errors"):
+            RunSummary.model_validate(summary_payload(aggregates=[agg]))
+
+    def test_summary_judge_round_trips(self) -> None:
+        judge = TargetConfig(provider="gemini", model="gemini-4-neon", prompt_version="abc123")
+        summary = RunSummary.model_validate(summary_payload(judge=judge))
+
+        restored = RunSummary.model_validate_json(summary.model_dump_json())
+
+        assert restored.judge == judge

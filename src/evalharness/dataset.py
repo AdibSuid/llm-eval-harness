@@ -9,15 +9,15 @@ dataset is fixed in one pass rather than one error at a time.
 """
 
 import hashlib
-import json
 from collections import Counter
 from collections.abc import Iterator, Sequence
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, NoReturn
+from typing import Any
 
 from pydantic import ValidationError
 
+from evalharness.jsonutil import JsonParseError, canonical_json, strict_loads
 from evalharness.schemas import DatasetRef, EvalCase, StrictModel
 from evalharness.tasks import TaskRegistry, UnknownTaskError, default_registry
 
@@ -144,7 +144,7 @@ def load_dataset(
                 continue
             first_seen[case.id] = (file, lineno)
             cases.append(case)
-            canonical[case.id] = _canonical_json(raw)
+            canonical[case.id] = canonical_json(raw)
 
     if not cases and not issues:
         issues.append(DatasetIssue(root, None, "dataset contains no cases"))
@@ -189,15 +189,9 @@ def _parse_case(
         return DatasetIssue(path, lineno, message, case_id)
 
     try:
-        raw = json.loads(
-            text, object_pairs_hook=_reject_duplicate_keys, parse_constant=_reject_constant
-        )
-    except json.JSONDecodeError as exc:
-        return [issue(f"invalid JSON: {exc.msg} (column {exc.colno})")], None, None
-    except ValueError as exc:  # raised by our hooks
-        return [issue(f"invalid JSON: {exc}")], None, None
-    except RecursionError:
-        return [issue("invalid JSON: nested too deeply")], None, None
+        raw = strict_loads(text)
+    except JsonParseError as exc:
+        return [issue(str(exc))], None, None
 
     if not isinstance(raw, dict):
         return [issue(f"expected a JSON object, got {type(raw).__name__}")], None, None
@@ -235,23 +229,6 @@ def _format_errors(exc: ValidationError, prefix: str | None = None) -> list[str]
         loc = ".".join(str(part) for part in ((prefix,) if prefix else ()) + tuple(err["loc"]))
         messages.append(f"{loc or '(root)'}: {err['msg']}")
     return messages
-
-
-def _reject_duplicate_keys(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
-    obj: dict[str, Any] = {}
-    for key, value in pairs:
-        if key in obj:
-            raise ValueError(f"duplicate key '{key}'")
-        obj[key] = value
-    return obj
-
-
-def _reject_constant(token: str) -> NoReturn:
-    raise ValueError(f"non-standard constant {token} is not valid JSON")
-
-
-def _canonical_json(obj: dict[str, Any]) -> str:
-    return json.dumps(obj, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
 
 
 def _content_hash(canonical_by_id: dict[str, str]) -> str:

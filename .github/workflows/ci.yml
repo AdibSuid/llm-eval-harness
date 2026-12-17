@@ -56,3 +56,9 @@ jobs:
         run: uv run pytest --cov
       - name: Validate golden dataset
         run: uv run evalh dataset validate datasets/secondbrain
+      - name: Mock pipeline smoke run (offline self-test, not a benchmark)
+        run: |
+          uv run evalh run --config configs/secondbrain.mock.toml --out "$RUNNER_TEMP/runs/reference"
+          uv run evalh run --config configs/secondbrain.mock.toml --mock-mode degraded --out "$RUNNER_TEMP/runs/degraded"
+          uv run evalh pairwise "$RUNNER_TEMP"/runs/reference/* "$RUNNER_TEMP"/runs/degraded/* \
+            --config configs/secondbrain.mock.toml --out "$RUNNER_TEMP/pairwise.json"
