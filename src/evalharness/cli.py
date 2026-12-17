@@ -1,9 +1,9 @@
 """`evalh` command-line interface.
 
-Exit codes: 0 success, 1 validation failure, 2 usage error (bad flags, path, config,
-missing API key). Results go to stdout; diagnostics go to stderr, so `--json` output
-can be piped. API keys come from the environment or a local .env file; real
-environment variables win over the file.
+Exit codes: 0 success, 1 validation or regression-gate failure, 2 usage error (bad
+flags, path, config, missing API key, runs that cannot be compared). Results go to
+stdout; diagnostics go to stderr, so `--json` output can be piped. API keys come from
+the environment or a local .env file; real environment variables win over the file.
 """
 
 import asyncio
@@ -21,15 +21,19 @@ from dotenv import dotenv_values
 from evalharness import __version__
 from evalharness.config import ConfigError, LoadedConfig, build_judge, load_config
 from evalharness.dataset import Dataset, DatasetError, compute_stats, load_dataset
+from evalharness.diff import DiffError, diff_runs
+from evalharness.gate import GateError, GateResult, evaluate_gate, load_gate
 from evalharness.pairwise import (
     PairwiseError,
     PairwiseReport,
     compare_runs,
     mock_pairwise_responder,
 )
+from evalharness.pricing import PriceTable
 from evalharness.prompts import PromptError
+from evalharness.report import render_markdown, report_json
 from evalharness.runner import LoadedRun, load_run, run_from_config
-from evalharness.schemas import RunSummary
+from evalharness.schemas import RunSummary, TokenUsage
 from evalharness.tasks import default_registry
 
 app = typer.Typer(
@@ -168,6 +172,16 @@ def _config_or_exit(path: Path) -> LoadedConfig:
         _usage_error(str(exc))
 
 
+def _money(value: float | None) -> str:
+    return "n/a" if value is None else f"${value:.4f}"
+
+
+def _usage_text(usage: TokenUsage | None) -> str:
+    if usage is None:
+        return "n/a"
+    return f"{usage.input_tokens:,} in / {usage.output_tokens:,} out ({usage.source})"
+
+
 def _render_summary(summary: RunSummary, run_dir: Path) -> str:
     target, ds, counts = summary.target, summary.dataset, summary.counts
     lines = [
@@ -188,19 +202,19 @@ def _render_summary(summary: RunSummary, run_dir: Path) -> str:
         lines.append(
             f"latency   p50 {summary.latency_ms_p50:.1f} ms · p95 {summary.latency_ms_p95:.1f} ms"
         )
-    if summary.total_usage is not None:
-        usage = summary.total_usage
-        lines.append(
-            f"tokens    {usage.input_tokens:,} in / {usage.output_tokens:,} out ({usage.source})"
-        )
-    cost = summary.total_cost_usd
+    if summary.target_usage is not None or summary.judge_usage is not None:
+        tokens = f"tokens    target {_usage_text(summary.target_usage)}"
+        if summary.judge is not None:
+            tokens += f" · judge {_usage_text(summary.judge_usage)}"
+        lines.append(tokens)
+    judge_cost = "none" if summary.judge is None else _money(summary.judge_cost_usd)
     lines.append(
-        "cost      "
-        + (
-            "n/a (needs provider-reported usage for a priced model)"
-            if cost is None
-            else f"${cost:.4f}"
-        )
+        f"cost      target {_money(summary.target_cost_usd)} · judge {judge_cost} "
+        f"· total {_money(summary.total_cost_usd)}"
+    )
+    lines.append(
+        "          list prices; a lower bound (failed attempts report no usage); "
+        "n/a = unpriced model or estimated tokens"
     )
     lines.append(f"{'evaluator':<18}{'scored':>7}{'errors':>8}{'mean':>8}{'pass':>9}")
     for agg in summary.aggregates:
@@ -278,6 +292,10 @@ def _render_pairwise(report: PairwiseReport, path: Path) -> str:
         f"A wins {s.wins_a} · B wins {s.wins_b} · ties {s.ties} · errors {s.n_errors}",
         judged,
         rate,
+        (
+            f"judge cost {_money(s.judge_cost_usd)} · tokens {_usage_text(s.judge_usage)} "
+            "(list prices; lower bound)"
+        ),
         f"report: {path}",
     ]
     if s.judge.provider == "mock":
@@ -323,6 +341,7 @@ def pairwise(
                 retry=judge_spec.retry.policy(),
                 concurrency=loaded.config.run.concurrency,
                 judge_params=judge_spec.params(),
+                prices=PriceTable.default(),
             )
         finally:
             await judge.aclose()
@@ -341,3 +360,79 @@ def pairwise(
     tmp.write_text(json.dumps(payload, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
     tmp.replace(path)
     typer.echo(json.dumps(payload, indent=2) if as_json else _render_pairwise(report, path))
+
+
+class ReportFormat(StrEnum):
+    md = "md"
+    json = "json"
+
+
+def _write_atomic(path: Path, text: str) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_name(f".{path.name}.tmp")
+    tmp.write_text(text, encoding="utf-8")
+    tmp.replace(path)
+
+
+def _gate_line(result: GateResult) -> str:
+    failed = sum(c.status == "fail" for c in result.checks)
+    skipped = sum(c.status == "skipped" for c in result.checks)
+    if result.passed:
+        extra = f", {skipped} skipped" if skipped else ""
+        return f"gate: PASS ({len(result.checks)} checks{extra})"
+    return f"gate: FAIL: {failed} of {len(result.checks)} check(s) failed"
+
+
+@app.command("diff")
+def diff(
+    baseline: Annotated[Path, typer.Argument(file_okay=False, help="Baseline run directory.")],
+    candidate: Annotated[Path, typer.Argument(file_okay=False, help="Candidate run directory.")],
+    gate: Annotated[
+        Path | None,
+        typer.Option(
+            "--gate", exists=True, dir_okay=False, help="Gate rules (TOML); exit 1 if any fail."
+        ),
+    ] = None,
+    fmt: Annotated[
+        ReportFormat, typer.Option("--format", help="What to print on stdout.")
+    ] = ReportFormat.md,
+    md_out: Annotated[
+        Path | None, typer.Option("--md-out", dir_okay=False, help="Also write the Markdown here.")
+    ] = None,
+    json_out: Annotated[
+        Path | None, typer.Option("--json-out", dir_okay=False, help="Also write the JSON here.")
+    ] = None,
+    max_changes: Annotated[
+        int, typer.Option("--max-changes", min=0, help="Case changes listed in the Markdown.")
+    ] = 25,
+    allow_judge_change: Annotated[
+        bool,
+        typer.Option(
+            "--allow-judge-change", help="Compare even if the judge model or prompt changed."
+        ),
+    ] = False,
+) -> None:
+    """Diff two runs and optionally apply a regression gate (exit 1 on failure)."""
+    gate_config = None
+    if gate is not None:
+        try:
+            gate_config = load_gate(gate)
+        except GateError as exc:
+            _usage_error(str(exc))
+    base, cand = _run_or_exit(baseline), _run_or_exit(candidate)
+    try:
+        result = diff_runs(base, cand, allow_judge_change=allow_judge_change)
+    except DiffError as exc:
+        _usage_error(str(exc))
+    gate_result = None if gate_config is None else evaluate_gate(result, gate_config)
+    markdown = render_markdown(result, gate_result, max_changes=max_changes)
+    as_json = json.dumps(report_json(result, gate_result), indent=2, ensure_ascii=False) + "\n"
+    if md_out is not None:
+        _write_atomic(md_out, markdown)
+    if json_out is not None:
+        _write_atomic(json_out, as_json)
+    typer.echo(markdown if fmt is ReportFormat.md else as_json, nl=False)
+    if gate_result is not None:
+        typer.echo(_gate_line(gate_result), err=True)
+        if not gate_result.passed:
+            raise typer.Exit(code=1)

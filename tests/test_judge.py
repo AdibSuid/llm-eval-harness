@@ -9,14 +9,16 @@ import pytest
 from evalharness.dataset import load_dataset
 from evalharness.evaluators import EvaluatorError
 from evalharness.evaluators.judge import RubricJudge, mock_rubric_responder
+from evalharness.pricing import PriceTable
 from evalharness.providers.base import (
     GenerationRequest,
+    GenerationResponse,
     PermanentProviderError,
     TransientProviderError,
 )
 from evalharness.providers.mock import MockProvider, ScriptedResponder
 from evalharness.providers.retry import RetryPolicy
-from evalharness.schemas import EvalCase, EvalResult, Score
+from evalharness.schemas import EvalCase, EvalResult, Score, TokenUsage
 from evalharness.tasks import default_registry
 
 pytestmark = pytest.mark.anyio
@@ -189,6 +191,38 @@ class TestPrompt:
         await judge(provider).evaluate(CASE, result_for(CASE, hostile))
 
         assert provider.calls[0].user.count("</candidate_output>") == 1
+
+    async def test_score_records_judge_usage_and_list_price_cost(self) -> None:
+        class Reported(MockProvider):
+            async def generate(self, request: GenerationRequest) -> GenerationResponse:
+                response = await super().generate(request)
+                usage = TokenUsage(input_tokens=1_000_000, output_tokens=100_000)
+                return response.model_copy(update={"usage": usage})
+
+        prices = PriceTable.load_text(
+            '[[price]]\nprovider = "mock"\nmodel = "judge-m"\ninput_usd_per_mtok = 3.0\n'
+            'output_usd_per_mtok = 15.0\nsource = "test"\nas_of = 2026-12-17\n'
+        )
+        provider = Reported(mock_rubric_responder(), model="judge-m")
+
+        score = scored(
+            await RubricJudge(provider, REGISTRY, retry=FAST_RETRY, prices=prices).evaluate(
+                CASE, result_for(CASE)
+            )
+        )
+
+        assert score.usage == TokenUsage(input_tokens=1_000_000, output_tokens=100_000)
+        assert score.cost_usd == pytest.approx(3.0 + 1.5)
+        assert "judge_usage" not in score.details
+
+    async def test_without_a_price_table_cost_is_unknown(self) -> None:
+        score = scored(
+            await judge(MockProvider(mock_rubric_responder())).evaluate(CASE, result_for(CASE))
+        )
+
+        assert score.usage is not None
+        assert score.usage.source == "estimated"
+        assert score.cost_usd is None
 
     def test_config_identifies_judge_model_and_prompt_version(self) -> None:
         config = RubricJudge(

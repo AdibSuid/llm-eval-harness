@@ -38,7 +38,7 @@ from evalharness.evaluators import (
 )
 from evalharness.evaluators._output import validated_output
 from evalharness.jsonutil import inline_schema_refs
-from evalharness.pricing import PriceTable
+from evalharness.pricing import PriceTable, sum_costs, sum_usage
 from evalharness.prompts import PromptError, PromptTemplate, load_prompt_dir, prompt_set_version
 from evalharness.providers.base import (
     GenerationRequest,
@@ -55,7 +55,6 @@ from evalharness.schemas import (
     Score,
     StatusCounts,
     TargetConfig,
-    TokenUsage,
 )
 from evalharness.tasks import TaskRegistry, default_registry
 
@@ -223,18 +222,14 @@ def summarize(
 ) -> RunSummary:
     ok = [r for r in results if r.status == "ok"]
     latencies = sorted(r.latency_ms for r in ok if r.latency_ms is not None)
-    usages = [r.usage for r in results if r.usage is not None]
-    total_usage = (
-        TokenUsage(
-            input_tokens=sum(u.input_tokens for u in usages),
-            output_tokens=sum(u.output_tokens for u in usages),
-            source="estimated" if any(u.source == "estimated" for u in usages) else "provider",
-        )
-        if usages
-        else None
-    )
-    costs = [r.cost_usd for r in ok]
-    total_cost = sum(c for c in costs if c is not None) if ok and None not in costs else None
+    target_cost = sum_costs([r.cost_usd for r in ok]) if ok else None
+    # Model-based evaluator scores (the judge) carry their own usage.
+    model_scores = [s for r in results for s in r.scores if s.usage is not None]
+    judge_cost = None if judge is None else sum_costs([s.cost_usd for s in model_scores])
+    if target_cost is None or (judge is not None and judge_cost is None):
+        total_cost = None
+    else:
+        total_cost = target_cost + (judge_cost or 0.0)
     return RunSummary(
         run_id=run_id,
         created_at=created_at,
@@ -250,7 +245,10 @@ def summarize(
         ),
         latency_ms_p50=nearest_rank(latencies, 50),
         latency_ms_p95=nearest_rank(latencies, 95),
-        total_usage=total_usage,
+        target_usage=sum_usage([r.usage for r in results if r.usage is not None]),
+        target_cost_usd=target_cost,
+        judge_usage=sum_usage([s.usage for s in model_scores if s.usage is not None]),
+        judge_cost_usd=judge_cost,
         total_cost_usd=total_cost,
         aggregates=[_aggregate(name, results) for name in evaluator_names],
     )
@@ -259,12 +257,15 @@ def summarize(
 def _aggregate(name: str, results: Sequence[EvalResult]) -> EvaluatorAggregate:
     scores = [s for r in results for s in r.scores if s.evaluator == name]
     verdicts = [s.passed for s in scores if s.passed is not None]
+    model_scores = [s for s in scores if s.usage is not None]
     return EvaluatorAggregate(
         evaluator=name,
         n_scored=len(scores),
         n_errors=sum(name in r.evaluator_errors for r in results),
         mean=sum(s.value for s in scores) / len(scores) if scores else None,
         pass_rate=sum(verdicts) / len(verdicts) if verdicts else None,
+        usage=sum_usage([s.usage for s in model_scores if s.usage is not None]),
+        cost_usd=sum_costs([s.cost_usd for s in model_scores]) if model_scores else None,
     )
 
 
@@ -342,6 +343,7 @@ async def run_from_config(
                 temperature=config.judge.temperature,
                 max_output_tokens=config.judge.max_output_tokens,
                 seed=config.judge.seed,
+                prices=prices,
             )
             judge_config = TargetConfig(
                 provider=judge_provider.name,

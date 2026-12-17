@@ -47,7 +47,8 @@ def summary_payload(**overrides: Any) -> dict[str, Any]:
         "counts": StatusCounts(ok=2, error=1, timeout=0),
         "latency_ms_p50": 120.0,
         "latency_ms_p95": 480.5,
-        "total_usage": TokenUsage(input_tokens=900, output_tokens=300),
+        "target_usage": TokenUsage(input_tokens=900, output_tokens=300),
+        "target_cost_usd": 0.0012,
         "total_cost_usd": 0.0012,
         "aggregates": [
             EvaluatorAggregate(evaluator="schema-validity", n_scored=3, mean=0.67, pass_rate=0.67)
@@ -248,9 +249,10 @@ class TestRunSummary:
         with pytest.raises(ValidationError, match="p50"):
             RunSummary.model_validate(summary_payload(latency_ms_p50=500.0, latency_ms_p95=100.0))
 
-    def test_rejects_unsupported_schema_version(self) -> None:
+    @pytest.mark.parametrize("version", [1, 3])
+    def test_rejects_unsupported_schema_version(self, version: int) -> None:
         with pytest.raises(ValidationError, match="schema_version"):
-            RunSummary.model_validate(summary_payload(schema_version=2))
+            RunSummary.model_validate(summary_payload(schema_version=version))
 
     @pytest.mark.parametrize("sha", ["xyz1234", "abc", "A" * 7])
     def test_rejects_malformed_git_sha(self, sha: str) -> None:
@@ -331,8 +333,71 @@ class TestM2AdditiveFields:
 
     def test_summary_judge_round_trips(self) -> None:
         judge = TargetConfig(provider="gemini", model="gemini-4-neon", prompt_version="abc123")
-        summary = RunSummary.model_validate(summary_payload(judge=judge))
+        summary = RunSummary.model_validate(summary_payload(judge=judge, judge_cost_usd=0.0))
 
         restored = RunSummary.model_validate_json(summary.model_dump_json())
 
         assert restored.judge == judge
+
+
+class TestSchemaV2Costs:
+    """schema_version 2: target, judge and total cost are reported separately."""
+
+    def test_v1_summaries_are_rejected_rather_than_misread(self) -> None:
+        v1 = summary_payload(schema_version=1)
+        del v1["target_usage"], v1["target_cost_usd"]
+        v1["total_usage"] = TokenUsage(input_tokens=900, output_tokens=300)
+
+        with pytest.raises(ValidationError, match="schema_version"):
+            RunSummary.model_validate(v1)
+
+    def test_score_carries_the_usage_and_cost_of_producing_it(self) -> None:
+        usage = TokenUsage(input_tokens=10, output_tokens=2)
+
+        score = Score(evaluator="rubric-judge", value=1.0, usage=usage, cost_usd=0.001)
+
+        assert (score.usage, score.cost_usd) == (usage, 0.001)
+        assert Score(evaluator="schema-validity", value=1.0).usage is None
+
+    @pytest.mark.parametrize("model", [Score, EvaluatorAggregate])
+    def test_cost_requires_usage(self, model: type[Score] | type[EvaluatorAggregate]) -> None:
+        fields: dict[str, Any] = {"evaluator": "judge", "cost_usd": 0.5}
+        fields.update({"value": 1.0} if model is Score else {"n_scored": 1, "mean": 1.0})
+
+        with pytest.raises(ValidationError, match="cost_usd needs usage"):
+            model.model_validate(fields)
+
+    def test_total_is_target_plus_judge(self) -> None:
+        judge = TargetConfig(provider="gemini", model="gemini-4-neon")
+
+        summary = RunSummary.model_validate(
+            summary_payload(judge=judge, judge_cost_usd=0.003, total_cost_usd=0.0042)
+        )
+
+        assert summary.total_cost_usd == pytest.approx(0.0042)
+
+    @pytest.mark.parametrize(
+        "overrides",
+        [
+            {"total_cost_usd": 0.5},
+            {"target_cost_usd": None},
+            {"judge": TargetConfig(provider="mock", model="j"), "judge_cost_usd": None},
+            {"judge_cost_usd": 0.001},
+        ],
+        ids=[
+            "wrong-sum",
+            "total-without-target",
+            "total-without-judge-cost",
+            "judge-cost-no-judge",
+        ],
+    )
+    def test_inconsistent_costs_are_rejected(self, overrides: dict[str, Any]) -> None:
+        with pytest.raises(ValidationError, match="cost"):
+            RunSummary.model_validate(summary_payload(**overrides))
+
+    def test_unknown_total_is_allowed(self) -> None:
+        summary = RunSummary.model_validate(
+            summary_payload(target_cost_usd=None, total_cost_usd=None)
+        )
+
+        assert summary.total_cost_usd is None

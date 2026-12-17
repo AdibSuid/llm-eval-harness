@@ -12,9 +12,11 @@ from typer.testing import CliRunner
 from evalharness import cli
 from evalharness.cli import app
 from evalharness.config import load_config
-from evalharness.pairwise import PairwiseReport, PairwiseSummary
+from evalharness.pairwise import PairwiseReport, PairwiseSummary, mock_pairwise_responder
+from evalharness.providers.base import GenerationRequest, GenerationResponse
+from evalharness.providers.mock import MockProvider
 from evalharness.runner import load_run
-from evalharness.schemas import DatasetRef, RunSummary, StatusCounts, TargetConfig
+from evalharness.schemas import DatasetRef, RunSummary, StatusCounts, TargetConfig, TokenUsage
 
 REPO = Path(__file__).resolve().parents[1]
 MOCK = REPO / "configs" / "secondbrain.mock.toml"
@@ -69,6 +71,8 @@ class TestRun:
         assert f"run {run_dir.name}" in result.stdout
         assert "ok 20 · error 0 · timeout 0" in result.stdout
         assert "schema-validity" in result.stdout
+        assert "cost      target n/a · judge n/a · total n/a" in result.stdout
+        assert "judge " in result.stdout
         assert "pipeline self-test, not a benchmark" in result.stdout
 
     def test_json_output_is_the_summary(self, tmp_path: Path, no_env_file: list[str]) -> None:
@@ -229,7 +233,47 @@ class TestPairwise:
         assert report["summary"]["n_judged"] > 0
         assert len(report["cases"]) == 20
         assert "B win rate" in result.stdout
+        assert "judge cost n/a" in result.stdout  # mock judge tokens are estimates
         assert "pipeline self-test" in result.stdout
+
+    def test_judge_cost_uses_the_shipped_price_table(
+        self, tmp_path: Path, no_env_file: list[str], monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        class PricedJudge(MockProvider):
+            @property
+            def name(self) -> str:
+                return "gemini"
+
+            async def generate(self, request: GenerationRequest) -> GenerationResponse:
+                response = await super().generate(request)
+                usage = TokenUsage(input_tokens=1_000_000, output_tokens=0)
+                return response.model_copy(update={"usage": usage})
+
+        def fake_build_judge(*_args: object, **_kwargs: object) -> MockProvider:
+            return PricedJudge(mock_pairwise_responder(), model="gemini-4-neon")
+
+        ref, deg = self.make_runs(tmp_path, no_env_file)
+        monkeypatch.setattr(cli, "build_judge", fake_build_judge)
+
+        result = runner.invoke(
+            app,
+            [
+                "pairwise",
+                str(ref),
+                str(deg),
+                "--config",
+                str(MOCK),
+                "--out",
+                str(tmp_path / "r.json"),
+                *no_env_file,
+            ],
+        )
+
+        assert result.exit_code == 0, result.output
+        summary = json.loads((tmp_path / "r.json").read_text())["summary"]
+        n_calls = 2 * summary["n_judged"]
+        assert summary["judge_cost_usd"] == pytest.approx(n_calls * 3.00)  # neon: $3.00 / 1M input
+        assert "judge cost $" in result.stdout
 
     def test_json_output_and_default_report_path(
         self, tmp_path: Path, no_env_file: list[str]
@@ -365,6 +409,7 @@ class TestRendering:
             dataset=self.DATASET_REF,
             target=self.LIVE,
             counts=StatusCounts(error=1),
+            target_cost_usd=0.0123,
             total_cost_usd=0.0123,
         )
 
@@ -372,9 +417,36 @@ class TestRendering:
 
         assert "schema_mode json_schema" in text
         assert "ok 0 · error 1 · timeout 0" in text
-        assert "$0.0123" in text
-        for absent in ("judge ", "latency", "tokens", "self-test"):
+        assert "cost      target $0.0123 · judge none · total $0.0123" in text
+        assert "lower bound" in text
+        for absent in ("\njudge ", "\nlatency", "\ntokens ", "self-test"):
             assert absent not in text
+
+    @pytest.mark.parametrize(
+        ("judge", "expected"),
+        [
+            (None, "tokens    target 1,000 in / 200 out (provider)\n"),
+            (
+                TargetConfig(provider="gemini", model="gemini-4-neon"),
+                "tokens    target 1,000 in / 200 out (provider) · judge n/a\n",
+            ),
+        ],
+        ids=["no-judge", "judge-never-called"],
+    )
+    def test_token_line(self, judge: TargetConfig | None, expected: str) -> None:
+        summary = RunSummary(
+            run_id="r",
+            created_at=dt.datetime(2027, 1, 1, tzinfo=dt.UTC),
+            harness_version="0.1.0",
+            dataset=self.DATASET_REF,
+            target=self.LIVE,
+            judge=judge,
+            counts=StatusCounts(ok=1),
+            target_usage=TokenUsage(input_tokens=1_000, output_tokens=200),
+            judge_cost_usd=None if judge is None else 0.0,
+        )
+
+        assert expected in cli._render_summary(summary, Path("runs/r"))
 
     def test_pairwise_without_decisive_cases(self) -> None:
         summary = PairwiseSummary(
@@ -397,5 +469,6 @@ class TestRendering:
         text = cli._render_pairwise(PairwiseReport(summary=summary, cases=[]), Path("r.json"))
 
         assert "B win rate n/a (no decisive cases)" in text
+        assert "judge cost n/a" in text
         assert "judged 0 · consistent across orders 0\n" in text
         assert "self-test" not in text
